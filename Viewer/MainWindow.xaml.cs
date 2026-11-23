@@ -639,7 +639,6 @@ public partial class MainWindow : Window
         // Reset monitor data
         _monitorViewModel = new MonitorViewModel();
         MonitorPanel.DataContext = _monitorViewModel;
-        SilentModeCheckBox.IsChecked = false;
         if (ControlInputCheckBox is not null) ControlInputCheckBox.IsChecked = false;
 
         // Reset tab highlights to Screen as default
@@ -777,9 +776,36 @@ public partial class MainWindow : Window
     private void OnShellEnded(object? sender, EventArgs e)
         => Dispatcher.Invoke(() => AppendTerminalText("[Shell ended]", isError: true));
 
+    private string _lastSentConsoleCmd = "";
+
     private void OnShellOutputReceived(object? sender, ShellOutputMessage msg)
         => Dispatcher.Invoke(() =>
         {
+            var trimmed = msg.Text.Trim();
+            if (!msg.IsError)
+            {
+                // Suppress PowerShell's echoed prompt line ("PS C:\...> <command>")
+                if (trimmed.StartsWith("PS ") && trimmed.Contains("> "))
+                {
+                    var afterPrompt = trimmed[(trimmed.IndexOf("> ") + 2)..].Trim();
+                    if (string.IsNullOrEmpty(afterPrompt) ||
+                        afterPrompt == "function prompt { \"\" }" ||
+                        string.Equals(afterPrompt, _lastSentConsoleCmd, StringComparison.Ordinal))
+                    {
+                        _lastSentConsoleCmd = "";
+                        return;
+                    }
+                }
+
+                // Suppress raw echoed command line
+                if (!string.IsNullOrEmpty(_lastSentConsoleCmd) &&
+                    string.Equals(trimmed, _lastSentConsoleCmd, StringComparison.Ordinal))
+                {
+                    _lastSentConsoleCmd = "";
+                    return;
+                }
+            }
+
             if (msg.Text.Contains("[ADMINISTRATOR", StringComparison.OrdinalIgnoreCase))
             {
                 AdminBadge.Visibility = Visibility.Visible;
@@ -901,6 +927,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _lastSentConsoleCmd = cmd;
         AppendTerminalText($"{prompt}{cmd}", isError: false, customColor: "#a6e3a1");
         await _client.SendShellInputAsync(cmd);
     }
@@ -1119,14 +1146,6 @@ public partial class MainWindow : Window
         if (ts.TotalDays >= 1) return $"{(int)ts.TotalDays}d {ts.Hours}h {ts.Minutes}m";
         if (ts.TotalHours >= 1) return $"{(int)ts.TotalHours}h {ts.Minutes}m";
         return $"{ts.Minutes}m {ts.Seconds}s";
-    }
-
-    // ---- Silent mode ----
-
-    private async void SilentModeCheckBox_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_client is null) return;
-        await _client.SetSilentModeAsync(SilentModeCheckBox.IsChecked == true);
     }
 
     // ---- Monitor stats & inventory ----

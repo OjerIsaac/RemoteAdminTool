@@ -28,7 +28,7 @@ Relay Server (Render - always on)
 
 | Feature | Details |
 |---------|---------|
-| 100% Standalone Single-File Host | Pre-compiled tenant credentials inside Host.exe (~68 MB, no .NET install, zero sidecar files) |
+| 100% Standalone Single-File Host | Pre-compiled tenant credentials inside Host.exe (~36 MB, no .NET install, zero sidecar files) |
 | Program Files Auto-Install | Double-clicking from Downloads/Desktop installs to `C:\Program Files\RemoteAdminHost\Host.exe` and unlocks the downloaded file immediately |
 | Watchdog Auto-Restart | Windows Task Scheduler + background monitor restarts Host.exe within ~5 seconds if ended in Task Manager or on reboot |
 | Permanent Stop Commands | `🛑 Stop Host` button in Viewer toolbar, `stop-host` in Terminal, or `Host.exe --stop` cleanly removes the watchdog |
@@ -36,7 +36,8 @@ Relay Server (Render - always on)
 | Zero File Logs on Disk | No `logs/` directory or temporary disk junk created on client systems |
 | Low-Memory Optimization | .NET 8 DATAS GC, pre-allocated buffer reuse, and working-set trimming optimized for 2 GB cloud VMs |
 | Remote Desktop (Screen Tab) | Real-time 15 FPS adaptive JPEG screen capture with multi-monitor selector |
-| Watch-Only & Control Input | Viewing a remote screen does not hijack cursor; check `Control Input` to interact |
+| Watch-Only & Control Input | Screen opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` in the toolbar to click, scroll, and type on the remote PC |
+| Responsive Viewer UI | Adapts from tablet/iPad widths (`760px+` with collapsible `☰` sidebar) up to 27"/5K iMac displays |
 | Smart Bandwidth Saver | Screen capture automatically pauses on non-Screen tabs (Terminal/Files/Device/Monitor) |
 | Hidden Cursor | Admin cursor hidden on remote screen, replaced with a tracking dot |
 | Multi-Tenant | Super admin → sub-admins → end-user nodes (3-tier isolation) |
@@ -44,22 +45,20 @@ Relay Server (Render - always on)
 | Hashed License Key | License key stored as SHA-256 hash - raw key never written to the client |
 | Hardware MachineId | MachineId derived from CPU + motherboard + MAC - can't be spoofed by file copying |
 | Rate Limiting | 15 connections/IP/minute; 5 auth failures → 10-min IP ban |
-| Terminal | Full PowerShell / CMD shell with Up/Down history, red stderr, clear button, runtime shell switching |
+| Terminal | Full PowerShell / CMD shell with Up/Down history, zero duplicate command echo, red stderr, clear button, runtime shell switching |
 | File Manager | Browse remote directories, upload/download files with progress, delete remote files |
 | Device Info | Machine name, username, OS version, uptime, CPU, RAM, IP addresses - auto-loaded at session start |
 | System Monitor | Live CPU, RAM, disk I/O, network stats and top processes with `Kill PID` |
-| Silent Mode | Connect without showing consent dialog on the remote machine (opt-in per build via appsettings) |
+| Unattended Silent Access | Connect immediately without showing any popup or interrupting the remote machine |
 | Auto-Reconnect | Viewer automatically retries connection every 5 seconds after a drop (up to 20 attempts) |
-| Auto-Update | Host/Viewer silently self-update from GitHub Releases on startup |
+| Auto-Update | Host/Viewer silently self-update from GitHub Releases on startup with self-hash loop protection |
 | SHA-256 Update Verification | EXE hash verified before applying any auto-update - tampered binaries rejected |
 | Authenticated Version API | `/api/version` requires `X-Host-Token` - anonymous probing returns 401 |
 | Hub-and-Spoke Relay | Central relay on Render, no port forwarding needed |
 | Tenant Management | Create, suspend, resume sub-admin tenants from the UI |
 | DXGI GPU Capture | GPU-accelerated screen capture with GDI fallback |
 | Multi-Monitor | Select which monitor to capture on remote machines |
-| Clipboard Sync | Bidirectional clipboard sharing |
 | File Transfer | Chunked file transfer with progress reporting |
-| Consent Dialog | Remote user accepts or denies incoming connections |
 | Windows Service | Host can run as a background service for unattended access |
 | PostgreSQL | Tenant records stored in Postgres (Render managed DB) |
 | Keep-Alive | Relay self-pings every 2 minutes to prevent Render free-tier sleep |

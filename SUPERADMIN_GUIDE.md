@@ -132,8 +132,8 @@ Click the red **Logout** button in the top-left bar at any time to disconnect cl
 
 ### Session Toolbar Controls
 
-- **`Control Input` (Checkbox)**: Unchecked by default (Watch-Only mode). When checked, all mouse clicks, drags, mouse wheel, and keyboard inputs on the Screen tab are sent directly to the remote PC.
-- **`Silent` (Checkbox)**: When checked, host auto-accepts remote connections without prompting the remote user with a consent dialog.
+- **`☰` (Sidebar Toggle Button)**: Collapses or expands the left sidebar (Nodes / Tenants) in 1 click to give 100% of the screen width to the active session (also auto-collapses on tablet/iPad window widths).
+- **`Control Input` (Checkbox)**: Unchecked by default (**Watch-Only mode** so your mouse movements never hijack the remote user's cursor). When checked, all mouse movements, left/right/middle clicks, scroll wheel, and keyboard typing on the **Screen** tab are sent directly to the remote PC.
 - **`End Session` (Button)**: Closes the active session and returns to the dashboard. The remote host remains online in the background.
 - **`🛑 Stop Host` (Button)**: Permanently terminates the remote `Host.exe`, deletes the watchdog auto-restart scheduled task, and removes auto-start on boot. Displays a confirmation prompt before executing. Available to both Super Admin and Sub-Admins.
 
@@ -332,9 +332,7 @@ Tell your sub-admin exactly this:
 
 1. Log into Viewer.exe
 2. The machine appears in the Nodes list (Host.exe must be running on it)
-3. Click the machine → it connects automatically
-4. A consent dialog appears on the user's screen - they click **Allow**
-5. The remote session starts
+3. Click the machine → the remote session connects silently and immediately (unattended mode by default — no popup is shown on the remote PC).
 
 ---
 

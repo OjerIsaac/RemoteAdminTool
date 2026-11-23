@@ -434,18 +434,6 @@
                                           VerticalAlignment="Center"/>
                             </StackPanel>
                         </Border>
-                        <!-- Silent mode toggle -->
-                        <Border Background="#313244" CornerRadius="6" Margin="4,2" Padding="8,4"
-                                ToolTip="When ON: host auto-accepts connections without showing a consent dialog">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Silent" Foreground="#a6adc8" FontSize="11"
-                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                <CheckBox x:Name="SilentModeCheckBox"
-                                          Checked="SilentModeCheckBox_Changed"
-                                          Unchecked="SilentModeCheckBox_Changed"
-                                          VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Border>
                         <Button x:Name="DisconnectSessionButton" Content="End Session"
                                 Click="DisconnectSessionButton_Click"
                                 Style="{StaticResource SidebarButton}"

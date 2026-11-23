@@ -314,7 +314,8 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
 1. SCREEN (Live Desktop & Remote Control)
    - Real-time 15 FPS adaptive JPEG screen streaming with multi-monitor support.
    - Watch-Only by default: Viewing a remote screen will not hijack the user's cursor.
-   - "Control Input" toggle: Check this box in the toolbar whenever you want to click, type, and remotely control the machine.
+   - "Control Input" toggle: Check this box in the toolbar whenever you want to move the mouse, click, scroll, and type on the remote machine.
+   - "☰" Sidebar Toggle: Click the "☰" button on the left of the session toolbar (or drag the divider) to collapse/resize the sidebar for a full-screen view.
    - Smart Bandwidth Saver: Screen streaming pauses automatically when switching to other tabs to dedicate 100% network bandwidth.
 
 2. TERMINAL (Administrator Console)

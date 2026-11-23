@@ -41,6 +41,7 @@ public sealed class HostAgent
     private Process? _shellProcess;
     private CancellationTokenSource? _shellCts;
     private string _shellType = "powershell"; // "powershell" or "cmd"
+    private volatile string _lastShellCommand = "";
 
     // Stats polling
     private CancellationTokenSource? _statsCts;
@@ -826,6 +827,7 @@ public sealed class HostAgent
 
         try
         {
+            _lastShellCommand = input.Trim();
             await _shellProcess!.StandardInput.WriteLineAsync(input);
         }
         catch (Exception ex)
@@ -881,7 +883,30 @@ public sealed class HostAgent
         _shellProcess.OutputDataReceived += async (_, e) =>
         {
             if (e.Data is null) return;
-            await SendShellOutputAsync(e.Data, isError: false, shellCt);
+            var line = e.Data;
+            var trimmed = line.Trim();
+
+            // Suppress PowerShell's echoed prompt line ("PS C:\...> <command>")
+            if (trimmed.StartsWith("PS ") && trimmed.Contains("> "))
+            {
+                var afterPrompt = trimmed[(trimmed.IndexOf("> ") + 2)..].Trim();
+                if (afterPrompt == "function prompt { \"\" }" ||
+                    string.Equals(afterPrompt, _lastShellCommand, StringComparison.Ordinal))
+                {
+                    _lastShellCommand = "";
+                    return;
+                }
+            }
+
+            // Suppress raw echoed command line
+            if (!string.IsNullOrEmpty(_lastShellCommand) &&
+                string.Equals(trimmed, _lastShellCommand, StringComparison.Ordinal))
+            {
+                _lastShellCommand = "";
+                return;
+            }
+
+            await SendShellOutputAsync(line, isError: false, shellCt);
         };
 
         _shellProcess.ErrorDataReceived += async (_, e) =>
@@ -900,6 +925,13 @@ public sealed class HostAgent
         _shellProcess.Start();
         _shellProcess.BeginOutputReadLine();
         _shellProcess.BeginErrorReadLine();
+
+        if (_shellType != "cmd")
+        {
+            // Silence PowerShell's default "PS C:\path> " prompt so it doesn't repeat every command
+            try { await _shellProcess.StandardInput.WriteLineAsync("function prompt { \"\" }"); }
+            catch { }
+        }
 
         await MessageFraming.WriteFrameAsync(_stream, MessageType.ShellStarted,
             Array.Empty<byte>(), ct);
