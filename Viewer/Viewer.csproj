@@ -13,4 +13,22 @@
     <ProjectReference Include="..\Shared\Shared.csproj" />
   </ItemGroup>
 
+  <!-- Strip unused VS Form Designer, VB.NET, foreign language packs, and crash-dump debuggers from single-file Viewer.exe -->
+  <Target Name="ExcludeUnusedDesktopAssembliesFromBundle" BeforeTargets="_ComputeFilesToBundle;GenerateSingleFileBundle">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="
+          $([System.String]::Copy('%(Filename)').EndsWith('.resources')) Or
+          $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Forms.Design')) Or
+          '%(Filename)%(Extension)' == 'System.Design.dll' Or
+          '%(Filename)%(Extension)' == 'System.Drawing.Design.dll' Or
+          $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.VisualBasic')) Or
+          '%(Filename)%(Extension)' == 'createdump.exe' Or
+          '%(Filename)%(Extension)' == 'mscordbi.dll' Or
+          $([System.String]::Copy('%(Filename)').StartsWith('mscordaccore')) Or
+          '%(Filename)%(Extension)' == 'Microsoft.DiaSymReader.Native.amd64.dll'
+        " />
+    </ItemGroup>
+  </Target>
+
 </Project>

@@ -40,5 +40,41 @@
     </None>
   </ItemGroup>
 
+  <!-- Strip unused WPF engine, VS Form Designer, VB.NET, foreign language packs, and crash-dump debuggers from the WinForms single-file Host.exe (~26 MB savings, zero runtime impact) -->
+  <Target Name="ExcludeUnusedDesktopAssembliesFromBundle" BeforeTargets="_ComputeFilesToBundle;GenerateSingleFileBundle">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="
+          $([System.String]::Copy('%(Filename)').EndsWith('.resources')) Or
+          $([System.String]::Copy('%(Filename)').StartsWith('PresentationFramework')) Or
+          '%(Filename)%(Extension)' == 'PresentationCore.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationUI.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationNative_cor3.dll' Or
+          '%(Filename)%(Extension)' == 'wpfgfx_cor3.dll' Or
+          '%(Filename)%(Extension)' == 'D3DCompiler_47_cor3.dll' Or
+          '%(Filename)%(Extension)' == 'PenImc_cor3.dll' Or
+          '%(Filename)%(Extension)' == 'ReachFramework.dll' Or
+          '%(Filename)%(Extension)' == 'System.Xaml.dll' Or
+          '%(Filename)%(Extension)' == 'WindowsBase.dll' Or
+          '%(Filename)%(Extension)' == 'WindowsFormsIntegration.dll' Or
+          '%(Filename)%(Extension)' == 'System.Windows.Controls.Ribbon.dll' Or
+          '%(Filename)%(Extension)' == 'System.Windows.Input.Manipulations.dll' Or
+          '%(Filename)%(Extension)' == 'System.Windows.Presentation.dll' Or
+          '%(Filename)%(Extension)' == 'DirectWriteForwarder.dll' Or
+          '%(Filename)%(Extension)' == 'System.Printing.dll' Or
+          '%(Filename)%(Extension)' == 'System.IO.Packaging.dll' Or
+          $([System.String]::Copy('%(Filename)').StartsWith('UIAutomation')) Or
+          $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Forms.Design')) Or
+          '%(Filename)%(Extension)' == 'System.Design.dll' Or
+          '%(Filename)%(Extension)' == 'System.Drawing.Design.dll' Or
+          $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.VisualBasic')) Or
+          '%(Filename)%(Extension)' == 'createdump.exe' Or
+          '%(Filename)%(Extension)' == 'mscordbi.dll' Or
+          $([System.String]::Copy('%(Filename)').StartsWith('mscordaccore')) Or
+          '%(Filename)%(Extension)' == 'Microsoft.DiaSymReader.Native.amd64.dll'
+        " />
+    </ItemGroup>
+  </Target>
+
 </Project>
 
