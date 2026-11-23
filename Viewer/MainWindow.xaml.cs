@@ -380,6 +380,48 @@ public partial class MainWindow : Window
 
     private bool _suppressMonitorSelectionChanged;
     private DateTime _lastMouseMoveSentUtc = DateTime.MinValue;
+    private bool _isSidebarCollapsed;
+    private double _savedSidebarWidth = 280;
+
+    private void ToggleSidebarBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSidebarCollapsed(!_isSidebarCollapsed);
+    }
+
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_activeSessionMachineId is not null)
+        {
+            if (e.NewSize.Width < 920 && !_isSidebarCollapsed)
+                SetSidebarCollapsed(true);
+            else if (e.NewSize.Width >= 1080 && _isSidebarCollapsed)
+                SetSidebarCollapsed(false);
+        }
+    }
+
+    private void SetSidebarCollapsed(bool collapsed)
+    {
+        if (_isSidebarCollapsed == collapsed) return;
+        _isSidebarCollapsed = collapsed;
+        if (collapsed)
+        {
+            if (SidebarColumn.ActualWidth > 100)
+                _savedSidebarWidth = SidebarColumn.ActualWidth;
+            SidebarColumn.MinWidth = 0;
+            SidebarColumn.Width = new GridLength(0);
+            SplitterColumn.Width = new GridLength(0);
+            SidebarBorder.Visibility = Visibility.Collapsed;
+            SidebarSplitter.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            SidebarBorder.Visibility = Visibility.Visible;
+            SidebarSplitter.Visibility = Visibility.Visible;
+            SidebarColumn.MinWidth = 210;
+            SidebarColumn.Width = new GridLength(_savedSidebarWidth >= 210 ? _savedSidebarWidth : 280);
+            SplitterColumn.Width = new GridLength(4);
+        }
+    }
 
     private void OnSessionStarted(object? sender, SessionStartedMessage msg)
     {
@@ -392,6 +434,8 @@ public partial class MainWindow : Window
             ConnectingOverlay.Visibility      = Visibility.Collapsed;
             SessionToolbar.Visibility         = Visibility.Visible;
             NoSessionPlaceholder.Visibility   = Visibility.Collapsed;
+            if (ActualWidth < 960)
+                SetSidebarCollapsed(true);
             _currentRemotePath = "\\";
             SetSessionTab(0);
             // Pre-initialize interactive PowerShell session so Terminal tab is ready immediately
@@ -552,6 +596,7 @@ public partial class MainWindow : Window
     {
         var prevMachineId = disconnectedMachineId ?? _activeSessionMachineId;
         _activeSessionMachineId = null;
+        SetSidebarCollapsed(false);
         _remoteWidth = 0;
         _remoteHeight = 0;
         SessionHostName.Text = "";
