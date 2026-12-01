@@ -138,4 +138,8 @@ dist/
 dev-cert.pfx
 *.pfx
 
+## Database backups (contain tokens & keys)
+backups/
+*.sql
+
 AGENTS.md
