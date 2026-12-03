@@ -476,6 +476,9 @@ public sealed class ConnectionHub
         if (hosts is null || !hosts.TryGetValue(machineId, out var host))
         {
             Console.WriteLine($"[Hub] Session request for unknown host: {machineId}");
+            var offlineMsg = new HostOfflineMessage(machineId, machineId);
+            await MessageFraming.WriteFrameAsync(admin.Stream, MessageType.HostOffline,
+                JsonSerializer.SerializeToUtf8Bytes(offlineMsg), ct);
             return;
         }
 

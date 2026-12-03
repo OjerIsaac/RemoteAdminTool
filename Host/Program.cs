@@ -138,6 +138,18 @@ try
 
         _ = agent.RunAsync();
 
+        // Prevent transient WinForms UI or background task exceptions from silently killing Host.exe
+        System.Windows.Forms.Application.SetUnhandledExceptionMode(System.Windows.Forms.UnhandledExceptionMode.CatchException);
+        System.Windows.Forms.Application.ThreadException += (_, argsEx) =>
+            Log.Error(argsEx.Exception, "Unhandled UI thread exception in Host");
+        AppDomain.CurrentDomain.UnhandledException += (_, argsEx) =>
+            Log.Error(argsEx.ExceptionObject as Exception, "Unhandled AppDomain exception in Host");
+        TaskScheduler.UnobservedTaskException += (_, argsEx) =>
+        {
+            Log.Error(argsEx.Exception, "Unobserved task exception in Host");
+            argsEx.SetObserved();
+        };
+
         System.Windows.Forms.Application.Run(trayContext);
     }
 }

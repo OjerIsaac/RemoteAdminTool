@@ -278,6 +278,16 @@ public partial class MainWindow : Window
                 existing.LastSeen               = DateTime.UtcNow;
             }
             if (_activeSessionMachineId == msg.MachineId) EndSessionUI();
+            if (_pendingConnectMachineId == msg.MachineId)
+            {
+                CancelPendingConnect();
+                var display = existing?.MachineName ?? msg.MachineName;
+                MessageBox.Show(
+                    $"'{display}' is offline or disconnected before the session could start.",
+                    "Host Offline",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
         });
     }
 
@@ -427,6 +437,11 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            _connectTimeoutCts?.Cancel();
+            _connectTimeoutCts?.Dispose();
+            _connectTimeoutCts = null;
+            _pendingConnectMachineId = null;
+
             _activeSessionMachineId = msg.MachineId;
             _remoteWidth  = msg.ScreenWidth;
             _remoteHeight = msg.ScreenHeight;
@@ -531,6 +546,24 @@ public partial class MainWindow : Window
 
     // ---- Node list ----
 
+    private string? _pendingConnectMachineId;
+    private CancellationTokenSource? _connectTimeoutCts;
+
+    private void CancelPendingConnect()
+    {
+        _connectTimeoutCts?.Cancel();
+        _connectTimeoutCts?.Dispose();
+        _connectTimeoutCts = null;
+        _pendingConnectMachineId = null;
+        ConnectingOverlay.Visibility = Visibility.Collapsed;
+        NodeList.SelectedIndex = -1;
+    }
+
+    private void CancelConnectBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CancelPendingConnect();
+    }
+
     private async void NodeList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_client is null || NodeList.SelectedItem is not NodeViewModel selectedNode) return;
@@ -544,9 +577,34 @@ public partial class MainWindow : Window
                 MessageBoxImage.Information);
             return;
         }
+
+        _connectTimeoutCts?.Cancel();
+        _connectTimeoutCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _connectTimeoutCts = cts;
+        _pendingConnectMachineId = selectedNode.MachineId;
+
         ConnectingLabel.Text         = $"Connecting to {selectedNode.MachineName}...";
         ConnectingOverlay.Visibility = Visibility.Visible;
         await _client.ConnectToHostAsync(selectedNode.MachineId);
+
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(12), cts.Token);
+            if (_pendingConnectMachineId == selectedNode.MachineId && _activeSessionMachineId != selectedNode.MachineId)
+            {
+                CancelPendingConnect();
+                _ = _client.RequestHostListAsync();
+                MessageBox.Show(
+                    $"Could not connect to '{selectedNode.MachineName}' (host did not respond within 12 seconds).\n\nRefreshing node status...",
+                    "Connection Timed Out",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
