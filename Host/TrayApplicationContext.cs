@@ -27,9 +27,16 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     public void SetConnectedState(bool isConnected)
     {
-        _notifyIcon.Text = isConnected
-            ? "Remote Admin Host: VIEWER CONNECTED"
-            : "Remote Admin Host: idle (no viewer connected)";
+        SetStatus(isConnected
+            ? "VIEWER CONNECTED"
+            : "idle (no viewer connected)");
+    }
+
+    public void SetStatus(string status)
+    {
+        var full = $"Remote Admin Host: {status}";
+        // WinForms NotifyIcon.Text has a strict 63-character limit
+        _notifyIcon.Text = full.Length > 63 ? full[..63] : full;
     }
 
     private void ExitApp()

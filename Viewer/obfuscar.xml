@@ -9,7 +9,7 @@
   <Var name="RenameFields" value="false" />
   <Var name="HideStrings" value="true" />
   <Var name="UseUnicodeNames" value="false" />
-  <Var name="OptimizeMethods" value="true" />
+  <Var name="OptimizeMethods" value="false" />
   <Var name="AnalyzeXaml" value="false" />
   <AssemblySearchPath path="{{WPF_REF_DIR}}" />
   <Module file="$(InPath)\Viewer.dll">

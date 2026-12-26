@@ -2,13 +2,17 @@
 <Obfuscator>
   <Var name="InPath" value="." />
   <Var name="OutPath" value=".\obfuscated" />
-  <Var name="KeepPublicApi" value="false" />
+  <Var name="KeepPublicApi" value="true" />
   <Var name="HidePrivateApi" value="true" />
   <Var name="RenameProperties" value="false" />
   <Var name="RenameEvents" value="false" />
+  <Var name="RenameFields" value="false" />
   <Var name="HideStrings" value="true" />
   <Var name="UseUnicodeNames" value="false" />
-  <Var name="OptimizeMethods" value="true" />
+  <Var name="OptimizeMethods" value="false" />
   <Var name="AnalyzeXaml" value="false" />
-  <Module file="$(InPath)\Host.dll" />
+  <Module file="$(InPath)\Host.dll">
+    <!-- HostConstants is already XOR-obfuscated at compile time by build.ps1 -->
+    <SkipType name="RemoteAdminTool.Host.HostConstants" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+  </Module>
 </Obfuscator>
