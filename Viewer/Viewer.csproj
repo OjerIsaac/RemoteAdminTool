@@ -13,6 +13,27 @@
     <ProjectReference Include="..\Shared\Shared.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Obfuscar" Version="2.2.40" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Obfuscate Viewer.dll in Release builds (symbol renaming + string hiding) before single-file bundling -->
+  <Target Name="ObfuscateAfterCompile" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(Configuration)' == 'Release' And '$(Obfuscar)' != '' And Exists('$(Obfuscar)')">
+    <ItemGroup>
+      <_WpfRefDir Include="@(ReferencePath->'%(RootDir)%(Directory)')" Condition="'%(Filename)' == 'PresentationFramework'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ObfConfig>$(IntermediateOutputPath)obfuscar.run.xml</_ObfConfig>
+      <_WpfSearchPath>@(_WpfRefDir)</_WpfSearchPath>
+      <_ObfXml>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\obfuscar.xml').Replace('{{WPF_REF_DIR}}', '$(_WpfSearchPath)'))</_ObfXml>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_ObfConfig)" Lines="$(_ObfXml)" Overwrite="true" />
+    <Exec Command="&quot;$(Obfuscar)&quot; &quot;$(MSBuildProjectDirectory)\$(_ObfConfig)&quot;" WorkingDirectory="$(OutDir)" />
+    <Copy SourceFiles="$(OutDir)obfuscated\$(TargetFileName)" DestinationFiles="$(OutDir)$(TargetFileName)" OverwriteReadOnlyFiles="true" />
+    <Copy SourceFiles="$(OutDir)obfuscated\$(TargetFileName)" DestinationFiles="$(IntermediateOutputPath)$(TargetFileName)" OverwriteReadOnlyFiles="true" />
+    <RemoveDir Directories="$(OutDir)obfuscated" />
+  </Target>
+
   <!-- Strip unused VS Form Designer, VB.NET, foreign language packs, and crash-dump debuggers from single-file Viewer.exe -->
   <Target Name="ExcludeUnusedDesktopAssembliesFromBundle" BeforeTargets="_ComputeFilesToBundle;GenerateSingleFileBundle">
     <ItemGroup>

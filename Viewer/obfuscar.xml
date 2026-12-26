@@ -1,0 +1,23 @@
+<?xml version='1.0'?>
+<Obfuscator>
+  <Var name="InPath" value="." />
+  <Var name="OutPath" value=".\obfuscated" />
+  <Var name="KeepPublicApi" value="true" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="RenameProperties" value="false" />
+  <Var name="RenameEvents" value="false" />
+  <Var name="RenameFields" value="false" />
+  <Var name="HideStrings" value="true" />
+  <Var name="UseUnicodeNames" value="false" />
+  <Var name="OptimizeMethods" value="true" />
+  <Var name="AnalyzeXaml" value="false" />
+  <AssemblySearchPath path="{{WPF_REF_DIR}}" />
+  <Module file="$(InPath)\Viewer.dll">
+    <!-- Keep WPF XAML window/dialog/ViewModel types safe for BAML & data bindings -->
+    <SkipType name="RemoteAdminTool.Viewer.App" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <SkipType name="RemoteAdminTool.Viewer.MainWindow" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <SkipType name="RemoteAdminTool.Viewer.CreateTenantDialog" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <SkipType name="RemoteAdminTool.Viewer.TenantCredentialsDialog" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <SkipType name="RemoteAdminTool.Viewer.MonitorViewModel" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+  </Module>
+</Obfuscator>

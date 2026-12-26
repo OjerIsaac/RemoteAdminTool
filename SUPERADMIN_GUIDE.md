@@ -137,6 +137,10 @@ Click the red **Logout** button in the top-left bar at any time to disconnect cl
 - **`End Session` (Button)**: Closes the active session and returns to the dashboard. The remote host remains online in the background.
 - **`🛑 Stop Host` (Button)**: Permanently terminates the remote `Host.exe`, deletes the watchdog auto-restart scheduled task, and removes auto-start on boot. Displays a confirmation prompt before executing. Available to both Super Admin and Sub-Admins.
 
+### Connection Reliability & Resilience
+- **Connecting Screen (`Cancel` + 12-Second Timeout)**: If a Host goes offline right as you click it, the Relay immediately notifies `Viewer.exe` so the node flips to **Offline (Red)** instead of hanging. If a Host fails to respond within **12 seconds**, `Viewer.exe` cancels automatically and refreshes the node list (or click **`Cancel`** anytime).
+- **Host Crash Resilience**: `Host.exe` catches transient WinForms UI and background task exceptions so they never silently kill the agent process.
+
 ---
 
 ## Part 2: Local Testing & Development (Testing Host on Your PC First)
@@ -723,6 +727,42 @@ Render automatically redeploys. Takes about 2 minutes. Schema migrations run aut
 
 ---
 
+## Part 11: Rotating Your Free Render PostgreSQL Database (Backup & Restore)
+
+If you are on Render's free PostgreSQL tier (which expires periodically) and want to migrate all **Tenants, Licenses, Tokens, and Registered Hosts** to a brand-new empty Render database without losing any clients:
+
+### Step 1 - Export (Backup) Your Current Database
+Before the old database expires, open PowerShell in `C:\c#-projects\RemoteAdminTool\` and run:
+```powershell
+.\DbBackup.ps1
+```
+- Reads `ConnectionStrings__Postgres` from `.env`.
+- Saves a portable SQL dump to `backups\db_backup_YYYY-MM-DD_HHmmss.sql` (containing schema, indexes, all `Tenants`, and all `RegisteredHosts`).
+- Prints the exact row counts exported (e.g., `3 tenants, 5 registered hosts`).
+- Uses `psql` + PostgreSQL `format()`, so it works cleanly across PostgreSQL versions (e.g., local `psql 17` → Render `Postgres 18+`).
+- `backups/` and `*.sql` are gitignored so client tokens are never committed.
+
+*(Optional: you can also pass a specific source URL with `.\DbBackup.ps1 -SourceUrl "postgresql://..."`.)*
+
+### Step 2 - Create Your New Database & Update Credentials
+1. Create your new PostgreSQL database in the Render Dashboard and copy its **External Database URL**.
+2. Paste the new URL into `ConnectionStrings__Postgres=` in your local [`.env`](file:///c:/c%23-projects/RemoteAdminTool/.env) file.
+3. Update `DATABASE_URL` in your Render Web Service → **Environment** tab to the new database's **Internal Database URL** (or link the new Postgres instance).
+
+### Step 3 - Upload (Restore) Into the New Empty Database
+Run:
+```powershell
+.\DbRestore.ps1
+```
+- Automatically finds the **newest `.sql` file** in `backups\` (or pass `-File backups\your_file.sql`), shows the masked target DB URL, and asks for confirmation (`y/N`).
+- Restores all tables, tenants, tokens, and registered hosts, then prints the verified row counts in the new database.
+- *(Optional flags: `-File <path>`, `-TargetUrl "postgresql://..."`, `-Force` to skip the confirmation prompt.)*
+
+### Step 4 - Restart / Redeploy Render Web Service
+Trigger a **Manual Deploy / Restart** on your Render Web Service so `RelayServer` loads all restored tenants into its in-memory cache immediately.
+
+---
+
 ## Security Notes (Know What Protects You)
 
 | Protection | What it does |
@@ -757,4 +797,6 @@ Render automatically redeploys. Takes about 2 minutes. Schema migrations run aut
 | Push Host update silently | Bump `HOST_VERSION` → build → upload → update Render: `HOST_DOWNLOAD_URL` + `HOST_EXE_SHA256` + `HOST_VERSION` |
 | Push Viewer update silently | 1. Bump `VIEWER_VERSION` in `.env` → 2. `build.ps1 -PublishViewer` → 3. Upload `dist\<date>\viewer\Viewer.exe` to new GitHub Release → 4. Update Render: `VIEWER_VERSION` + `VIEWER_DOWNLOAD_URL` + `VIEWER_EXE_SHA256` → Save |
 | Deploy relay server update | `git push origin main` |
+| Backup PostgreSQL DB to `backups\` | `.\DbBackup.ps1` |
+| Restore latest DB backup to new DB | `.\DbRestore.ps1` (after updating `ConnectionStrings__Postgres` in `.env`) |
 | Update SHA-256 after a publish | Copy hash printed by `build.ps1` → Render Environment → `HOST_EXE_SHA256` or `VIEWER_EXE_SHA256` → Save |
