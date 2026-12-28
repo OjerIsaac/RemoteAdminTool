@@ -807,18 +807,17 @@ public sealed class HostAgent
         if (_stream is null) return;
         try
         {
-            CameraDeviceData[] devices;
-            try
-            {
-                devices = CameraDevices.Enumerate().ToArray();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[HostAgent] Camera enumerate error: {ex.Message}");
-                devices = Array.Empty<CameraDeviceData>();
-            }
+            var discovered = CameraDevices.Enumerate(out string? diagnostic);
+            CameraDeviceData[] devices = discovered.ToArray();
 
-            var resp = new CameraListResponseMessage(devices, null);
+            if (devices.Length == 0)
+                Console.WriteLine($"[HostAgent] Camera discovery returned no devices. {diagnostic ?? "No additional diagnostic was provided."}");
+            else
+                Console.WriteLine($"[HostAgent] Camera discovery found {devices.Length} device(s).");
+
+            var resp = new CameraListResponseMessage(
+                devices,
+                devices.Length == 0 ? diagnostic ?? "No cameras were detected by Windows DirectShow." : null);
             await MessageFraming.WriteFrameAsync(_stream, MessageType.CameraListResponse,
                 JsonSerializer.SerializeToUtf8Bytes(resp), ct);
         }

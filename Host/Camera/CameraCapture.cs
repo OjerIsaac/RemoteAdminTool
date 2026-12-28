@@ -25,10 +25,10 @@ internal interface ICaptureGraphBuilder2
     [PreserveSig] int FindPin([MarshalAs(UnmanagedType.IUnknown)] object pSource, int pindir, IntPtr pCategory, IntPtr pType, [MarshalAs(UnmanagedType.Bool)] bool fUnconnected, int num, out IntPtr ppPin);
 }
 
-[ComImport, Guid("C1F400A0-3F08-11D3-9F3B-006008039E37"), ClassInterface(ClassInterfaceType.None)]
+[ComImport, Guid("C1F400A0-3F08-11D3-9F0B-006008039E37"), ClassInterface(ClassInterfaceType.None)]
 internal class SampleGrabber { }
 
-[ComImport, Guid("C1F400A4-3F08-11D3-9F3B-006008039E37"), ClassInterface(ClassInterfaceType.None)]
+[ComImport, Guid("C1F400A4-3F08-11D3-9F0B-006008039E37"), ClassInterface(ClassInterfaceType.None)]
 internal class NullRenderer { }
 
 [ComImport, Guid("BF87B6E1-8C27-11D0-B3F0-00AA003761C5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -66,7 +66,7 @@ internal interface IGraphBuilder
     [PreserveSig] int ShouldOperationContinue();
 }
 
-[ComImport, Guid("56A868A9-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, Guid("36B73882-C2C8-11CF-8B46-00805F6CEF60"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IFilterGraph2
 {
     [PreserveSig] int AddFilter(IBaseFilter pFilter, [MarshalAs(UnmanagedType.LPWStr)] string pName);
@@ -89,7 +89,7 @@ internal interface IFilterGraph2
     [PreserveSig] int RenderEx(IPin pPinOut, int dwFlags, IntPtr pvContext);
 }
 
-[ComImport, Guid("C1F400A0-3F08-11D3-9F3B-006008039E37"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, Guid("6B652FFF-11FE-4FCE-92AD-0266B5D7C78F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface ISampleGrabber
 {
     [PreserveSig] int SetOneShot([MarshalAs(UnmanagedType.Bool)] bool oneShot);
@@ -108,7 +108,7 @@ internal interface ISampleGrabberCB
     [PreserveSig] int BufferCB(double sampleTime, IntPtr pBuffer, int bufferLen);
 }
 
-[ComImport, Guid("56A868B1-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, Guid("56A868B1-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
 internal interface IMediaControl
 {
     [PreserveSig] int Run();
@@ -179,28 +179,15 @@ internal sealed class CameraCapture : IDisposable
                 ?? throw new InvalidOperationException("DirectShow filter graph is missing.");
 
             _graph = (IGraphBuilder)Activator.CreateInstance(graphType)!;
-            _builder.SetFiltergraph(Marshal.GetIUnknownForObject(_graph));
+            var graphUnk = Marshal.GetIUnknownForObject(_graph);
+            try { Check(_builder.SetFiltergraph(graphUnk), "SetFiltergraph"); }
+            finally { Marshal.Release(graphUnk); }
 
             _grabberFilter = (IBaseFilter)new SampleGrabber();
             _grabber = (ISampleGrabber)_grabberFilter;
 
-            var mediaType = new AMMediaType
-            {
-                MajorType = CameraDevices.MediaTypeVideoGuid,
-                SubType = FourCcToSubType(fourCc),
-                FormatType = CameraDevices.FormatTypeVideoInfoGuid
-            };
-
-            var mediaTypePtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<AMMediaType>());
-            try
-            {
-                Marshal.StructureToPtr(mediaType, mediaTypePtr, false);
-                Check(_grabber.SetMediaType(mediaTypePtr), "SetMediaType");
-            }
-            finally
-            {
-                Marshal.FreeCoTaskMem(mediaTypePtr);
-            }
+            var requestedSubType = FourCcToSubType(fourCc);
+            SetGrabberMediaType(requestedSubType);
 
             _grabber.SetBufferSamples(false);
             _grabber.SetOneShot(false);
@@ -212,16 +199,25 @@ internal sealed class CameraCapture : IDisposable
             Check(_graph.AddFilter(_grabberFilter, "Grabber"), "AddFilter(grabber)");
             Check(_graph.AddFilter(_nullRenderer, "Null"), "AddFilter(null)");
 
-            var captureCategory = CameraDevices.PinCategoryCaptureGuid;
-            var captureCategoryPtr = AllocGuid(captureCategory);
+            var captureCategoryPtr = AllocGuid(CameraDevices.PinCategoryCaptureGuid);
+            var mediaTypeVideoPtr  = AllocGuid(CameraDevices.MediaTypeVideoGuid);
             try
             {
-                Check(_builder.RenderStream(captureCategoryPtr, IntPtr.Zero, _source, null!, _grabberFilter), "RenderStream(grabber)");
-                Check(_builder.RenderStream(captureCategoryPtr, IntPtr.Zero, _grabberFilter, null!, _nullRenderer), "RenderStream(renderer)");
+                int renderHr = _builder.RenderStream(captureCategoryPtr, mediaTypeVideoPtr, _source, _grabberFilter, _nullRenderer);
+                var rgb24SubType = FourCcToSubType("RGB");
+                if (renderHr < 0 && requestedSubType != rgb24SubType)
+                {
+                    // Fallback for NV12 / I420 / non-MJPG laptop webcams: let DirectShow's
+                    // built-in Color Space Converter negotiate RGB24 automatically.
+                    SetGrabberMediaType(rgb24SubType);
+                    renderHr = _builder.RenderStream(captureCategoryPtr, mediaTypeVideoPtr, _source, _grabberFilter, _nullRenderer);
+                }
+                Check(renderHr, "RenderStream");
             }
             finally
             {
                 Marshal.FreeCoTaskMem(captureCategoryPtr);
+                Marshal.FreeCoTaskMem(mediaTypeVideoPtr);
             }
 
             ReadConnectedFormat();
@@ -233,17 +229,42 @@ internal sealed class CameraCapture : IDisposable
         }
     }
 
+    private void SetGrabberMediaType(Guid subType)
+    {
+        if (_grabber is null) return;
+        var mediaType = new AMMediaType
+        {
+            MajorType = CameraDevices.MediaTypeVideoGuid,
+            SubType = subType,
+            FormatType = CameraDevices.FormatTypeVideoInfoGuid
+        };
+
+        var mediaTypePtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<AMMediaType>());
+        try
+        {
+            Marshal.StructureToPtr(mediaType, mediaTypePtr, false);
+            Check(_grabber.SetMediaType(mediaTypePtr), "SetMediaType");
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(mediaTypePtr);
+        }
+    }
+
     /// <summary>Reads the negotiated format so the callback can convert the buffer correctly.</summary>
     private void ReadConnectedFormat()
     {
         if (_grabber is null) return;
 
         var mediaTypePtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<AMMediaType>());
+        var mediaType = default(AMMediaType);
+        bool gotMediaType = false;
         try
         {
             Check(_grabber.GetConnectedMediaType(mediaTypePtr), "GetConnectedMediaType");
+            mediaType = Marshal.PtrToStructure<AMMediaType>(mediaTypePtr);
+            gotMediaType = true;
 
-            var mediaType = Marshal.PtrToStructure<AMMediaType>(mediaTypePtr);
             if (mediaType.FormatType != CameraDevices.FormatTypeVideoInfoGuid || mediaType.FormatPtr == IntPtr.Zero)
                 throw new InvalidOperationException("Camera did not negotiate a video format.");
 
@@ -264,6 +285,11 @@ internal sealed class CameraCapture : IDisposable
         }
         finally
         {
+            if (gotMediaType)
+            {
+                if (mediaType.FormatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mediaType.FormatPtr);
+                if (mediaType.UnkPtr != IntPtr.Zero) Marshal.Release(mediaType.UnkPtr);
+            }
             Marshal.FreeCoTaskMem(mediaTypePtr);
         }
     }

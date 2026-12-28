@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Runtime.Versioning;
 using System.Text;
 
 namespace RemoteAdminTool.Shared;
@@ -41,6 +42,7 @@ public static class CameraFrameCodec
 /// DirectShow device enumeration. Uses the system device enumerator directly so the Host
 /// needs no extra NuGet package and no native binary to ship.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public static class CameraDevices
 {
     private const int CLSID_SystemDeviceEnum = 0x62BE5D10;
@@ -49,39 +51,83 @@ public static class CameraDevices
 
     private static readonly Guid ClsidSystemDeviceEnum = new("62BE5D10-60EB-11D0-BD3B-00A0C911CE86");
     private static readonly Guid ClsidVideoInputDeviceCategory = new("860BB310-5D01-11D0-BD3B-00A0C911CE86");
-    private static readonly Guid ClsidNullRenderer = new("C1F400A4-3F08-11D3-9F3B-006008039E37");
+    private static readonly Guid ClsidNullRenderer = new("C1F400A4-3F08-11D3-9F0B-006008039E37");
     private static readonly Guid IidIBaseFilter = new("56A86895-0AD4-11CE-B03A-0020AF0BA770");
     private static readonly Guid IidIPin = new("56A86891-0AD4-11CE-B03A-0020AF0BA770");
     private static readonly Guid IidIEnumPins = new("56A86892-0AD4-11CE-B03A-0020AF0BA770");
     private static readonly Guid IidIEnumMoniker = new("00000102-0000-0000-C000-000000000046");
-    private static readonly Guid IidIPropertyBag = new("55272D90-3B5A-11D0-ABCB-00A0C90FFFC0");
+    private static readonly Guid IidIPropertyBag = new("55272A00-42CB-11CE-8135-00AA004BB851");
 
     private static readonly Guid PinCategoryCapture = new("FB6C4281-0353-11D1-905F-0000C0CC16BA");
     private static readonly Guid PropSetIdPin = new("9B00F101-56F7-11D1-B3F1-00AA0047BA4F");
-    private const int AmpPropertyPinCategory = 1;
+    private const int AmpPropertyPinCategory = 0;
     private static readonly Guid MediaTypeVideo = new("73646976-0000-0010-8000-00AA00389B71");
     private static readonly Guid FormatTypeVideoInfo = new("05589F80-C356-11CE-BF01-00AA0055595A");
 
     /// <summary>
-    /// Lists every attached camera with the formats it advertises.
-    /// Returns an empty list (never throws) when DirectShow finds nothing.
+    /// Lists every attached camera. The diagnostic overload preserves the underlying
+    /// DirectShow/COM failure so the Host can report why discovery returned no devices.
     /// </summary>
-    public static List<CameraDeviceData> Enumerate()
+    public static List<CameraDeviceData> Enumerate() => Enumerate(out _);
+
+    public static List<CameraDeviceData> Enumerate(out string? diagnostic)
+    {
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+        {
+            List<CameraDeviceData>? staResult = null;
+            string? staDiag = null;
+            var t = new Thread(() => staResult = EnumerateCore(out staDiag))
+            {
+                IsBackground = true,
+                Name = "DirectShowCameraEnum"
+            };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            t.Join(TimeSpan.FromSeconds(10));
+            diagnostic = staDiag ?? (staResult is null ? "Camera discovery timed out." : null);
+            return staResult ?? new List<CameraDeviceData>();
+        }
+
+        return EnumerateCore(out diagnostic);
+    }
+
+    private static List<CameraDeviceData> EnumerateCore(out string? diagnostic)
     {
         var results = new List<CameraDeviceData>();
+        var deviceErrors = new List<string>();
         object? devEnumObj = null;
         IEnumMoniker? enumMoniker = null;
+        diagnostic = null;
 
         try
         {
-            var devEnumType = Type.GetTypeFromCLSID(ClsidSystemDeviceEnum);
-            if (devEnumType is null) return results;
+            var devEnumType = Type.GetTypeFromCLSID(ClsidSystemDeviceEnum, throwOnError: false);
+            if (devEnumType is null)
+            {
+                diagnostic = "DirectShow System Device Enumerator is not registered on this Windows installation.";
+                return results;
+            }
 
             devEnumObj = Activator.CreateInstance(devEnumType);
-            if (devEnumObj is not ICreateDevEnum createDevEnum) return results;
+            if (devEnumObj is not ICreateDevEnum createDevEnum)
+            {
+                diagnostic = "Windows created the DirectShow enumerator, but its ICreateDevEnum interface was unavailable.";
+                return results;
+            }
 
             int hr = createDevEnum.CreateClassEnumerator(ClsidVideoInputDeviceCategory, out enumMoniker, 0);
-            if (hr != 0 || enumMoniker is null) return results;
+            if (hr == 1)
+            {
+                diagnostic = "Windows DirectShow reports no video-input devices. Check that a camera is connected, enabled, and available to desktop apps in Windows Privacy settings.";
+                return results;
+            }
+            if (hr != 0)
+                Marshal.ThrowExceptionForHR(hr);
+            if (enumMoniker is null)
+            {
+                diagnostic = "DirectShow returned success but did not provide a camera enumerator.";
+                return results;
+            }
 
             var monikers = new IMoniker[1];
             while (enumMoniker.Next(1, monikers, out int fetched) == 0 && fetched == 1)
@@ -90,7 +136,8 @@ public static class CameraDevices
                 try
                 {
                     string? friendlyName = ReadFriendlyName(moniker);
-                    if (string.IsNullOrWhiteSpace(friendlyName)) continue;
+                    if (string.IsNullOrWhiteSpace(friendlyName))
+                        throw new InvalidOperationException("DirectShow returned a camera device without a readable FriendlyName property.");
 
                     string devicePath = ReadDevicePath(moniker) ?? friendlyName!;
                     var formats = ReadFormats(moniker);
@@ -99,26 +146,44 @@ public static class CameraDevices
                         devicePath,
                         friendlyName!,
                         results.Count == 0,
-                        formats.ToArray()));
+                        formats.Count > 0 ? formats.ToArray() : DefaultFormats()));
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // A single broken driver must not hide the other cameras.
+                    deviceErrors.Add($"{ex.GetType().Name}: {ex.Message}");
                 }
                 finally
                 {
-                    Marshal.ReleaseComObject(moniker);
+                    if (Marshal.IsComObject(moniker))
+                        Marshal.ReleaseComObject(moniker);
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // DirectShow unavailable (headless session, no camera service) -> empty list.
+            diagnostic = $"Camera discovery failed: {ex.GetType().Name}: {ex.Message}";
         }
         finally
         {
-            if (enumMoniker is not null) Marshal.ReleaseComObject(enumMoniker);
-            if (devEnumObj is not null) Marshal.ReleaseComObject(devEnumObj);
+            try
+            {
+                if (enumMoniker is not null && Marshal.IsComObject(enumMoniker))
+                    Marshal.ReleaseComObject(enumMoniker);
+            }
+            catch { /* Preserve the discovery result/diagnostic. */ }
+
+            try
+            {
+                if (devEnumObj is not null && Marshal.IsComObject(devEnumObj))
+                    Marshal.ReleaseComObject(devEnumObj);
+            }
+            catch { /* Preserve the discovery result/diagnostic. */ }
+        }
+
+        if (results.Count == 0 && deviceErrors.Count > 0)
+        {
+            diagnostic = "Windows found camera device entries, but none could be read: " +
+                string.Join(" | ", deviceErrors.Take(3));
         }
 
         return results;
@@ -141,25 +206,16 @@ public static class CameraDevices
             moniker.BindToStorage(null!, null!, ref bagId, out bagObj);
             if (bagObj is not IPropertyBag bag) return null;
 
-            var variant = new PropVariant();
-            try
-            {
-                int hr = bag.Read("FriendlyName", ref variant, IntPtr.Zero);
-                if (hr != 0) return null;
-                return variant.Value as string;
-            }
-            finally
-            {
-                variant.Clear();
-            }
-        }
-        catch
-        {
-            return null;
+            // IPropertyBag::Read takes an [In, Out] VARIANT* initialized to VT_EMPTY.
+            object? value = null;
+            int hr = bag.Read("FriendlyName", ref value, IntPtr.Zero);
+            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            return value as string;
         }
         finally
         {
-            if (bagObj is not null) Marshal.ReleaseComObject(bagObj);
+            if (bagObj is not null && Marshal.IsComObject(bagObj))
+                Marshal.ReleaseComObject(bagObj);
         }
     }
 
@@ -172,17 +228,10 @@ public static class CameraDevices
             moniker.BindToStorage(null!, null!, ref bagId, out bagObj);
             if (bagObj is not IPropertyBag bag) return null;
 
-            var variant = new PropVariant();
-            try
-            {
-                int hr = bag.Read("DevicePath", ref variant, IntPtr.Zero);
-                if (hr != 0) return null;
-                return variant.Value as string;
-            }
-            finally
-            {
-                variant.Clear();
-            }
+            object? value = null;
+            int hr = bag.Read("DevicePath", ref value, IntPtr.Zero);
+            if (hr != 0) return null;
+            return value as string;
         }
         catch
         {
@@ -190,7 +239,8 @@ public static class CameraDevices
         }
         finally
         {
-            if (bagObj is not null) Marshal.ReleaseComObject(bagObj);
+            if (bagObj is not null && Marshal.IsComObject(bagObj))
+                Marshal.ReleaseComObject(bagObj);
         }
     }
 
@@ -215,7 +265,16 @@ public static class CameraDevices
                     var pin = pins[0];
                     try
                     {
-                        if (pin.QueryPinInfo(out var pinInfo) != 0 || pinInfo.Dir != 1) continue; // PIN_OUTPUT
+                        if (pin.QueryPinInfo(out var pinInfo) != 0) continue;
+                        try
+                        {
+                            if (pinInfo.Dir != 1) continue; // PIN_OUTPUT
+                        }
+                        finally
+                        {
+                            if (pinInfo.Filter != IntPtr.Zero)
+                                Marshal.Release(pinInfo.Filter);
+                        }
                         if (!IsCapturePin(pin)) continue;
 
                         if (pin.EnumMediaTypes(out var enumTypes) != 0 || enumTypes is null) continue;
@@ -232,7 +291,7 @@ public static class CameraDevices
                                 }
                                 finally
                                 {
-                                    Marshal.FreeCoTaskMem(types[0]);
+                                    FreeMediaType(types[0]);
                                 }
                             }
                         }
@@ -292,6 +351,21 @@ public static class CameraDevices
 
     private static int propSetSetGet(IKsPropertySet propSet, ref Guid propSetId, int propId, IntPtr buffer, int size, out int returned)
         => propSet.Get(ref propSetId, propId, IntPtr.Zero, 0, buffer, size, out returned);
+
+    private static void FreeMediaType(IntPtr mediaTypePtr)
+    {
+        if (mediaTypePtr == IntPtr.Zero) return;
+        try
+        {
+            var mt = Marshal.PtrToStructure<AMMediaType>(mediaTypePtr);
+            if (mt.FormatPtr != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(mt.FormatPtr);
+            if (mt.UnkPtr != IntPtr.Zero)
+                Marshal.Release(mt.UnkPtr);
+        }
+        catch { }
+        Marshal.FreeCoTaskMem(mediaTypePtr);
+    }
 
     private static CameraFormatData? ParseMediaType(IntPtr mediaTypePtr)
     {
@@ -396,14 +470,20 @@ public static class CameraDevices
 [ComImport, Guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface ICreateDevEnum
 {
-    [PreserveSig] int CreateClassEnumerator([In] Guid clsidDeviceClass, out IEnumMoniker ppEnumMoniker, [In] int dwFlags);
+    [PreserveSig] int CreateClassEnumerator([In, MarshalAs(UnmanagedType.LPStruct)] Guid clsidDeviceClass, out IEnumMoniker ppEnumMoniker, [In] int dwFlags);
 }
 
-[ComImport, Guid("55272D90-3B5A-11D0-ABCB-00A0C90FFFC0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, Guid("55272A00-42CB-11CE-8135-00AA004BB851"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IPropertyBag
 {
-    [PreserveSig] int Read([MarshalAs(UnmanagedType.LPWStr)] string pszPropName, ref PropVariant pVar, IntPtr pErrorLog);
-    [PreserveSig] int Write([MarshalAs(UnmanagedType.LPWStr)] string pszPropName, ref PropVariant pVar);
+    [PreserveSig] int Read(
+        [In, MarshalAs(UnmanagedType.LPWStr)] string pszPropName,
+        [In, Out, MarshalAs(UnmanagedType.Struct)] ref object? pVar,
+        IntPtr pErrorLog);
+
+    [PreserveSig] int Write(
+        [In, MarshalAs(UnmanagedType.LPWStr)] string pszPropName,
+        [In, MarshalAs(UnmanagedType.Struct)] object pVar);
 }
 
 [ComImport, Guid("56A86895-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -463,14 +543,14 @@ public interface IEnumMediaTypes
     [PreserveSig] int Clone(out IEnumMediaTypes ppEnum);
 }
 
-[StructLayout(LayoutKind.Sequential)]
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct FilterInfo
 {
-    [MarshalAs(UnmanagedType.LPWStr)] public string AchName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string AchName;
     public IntPtr PGraph;
 }
 
-[StructLayout(LayoutKind.Sequential)]
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct PinInfo
 {
     public IntPtr Filter;
@@ -531,35 +611,6 @@ public struct VideoInfoHeader
     public int BitErrorRate;
     public long AvgTimePerFrame;
     public BitmapInfoHeader BmiHeader;
-}
-
-/// <summary>Minimal PROPVARIANT that only ever carries a string.</summary>
-[StructLayout(LayoutKind.Sequential)]
-public struct PropVariant
-{
-    public short VarType;
-    public short Reserved1;
-    public short Reserved2;
-    public short Reserved3;
-    public IntPtr Pointer;
-    public IntPtr Pointer2;
-
-    public object? Value => VarType switch
-    {
-        31 or 8 => Marshal.PtrToStringUni(Pointer), // VT_LPWSTR / VT_BSTR
-        _ => null
-    };
-
-    public void Clear()
-    {
-        if (Pointer != IntPtr.Zero)
-        {
-            if (VarType == 8) Marshal.FreeBSTR(Pointer);
-            else Marshal.FreeCoTaskMem(Pointer);
-            Pointer = IntPtr.Zero;
-        }
-        VarType = 0;
-    }
 }
 
 /// <summary>

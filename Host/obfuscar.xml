@@ -14,5 +14,7 @@
   <Module file="$(InPath)\Host.dll">
     <!-- HostConstants is already XOR-obfuscated at compile time by build.ps1 -->
     <SkipType name="RemoteAdminTool.Host.HostConstants" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <!-- Preserve DirectShow COM interop interfaces and callback vtables -->
+    <SkipNamespace name="RemoteAdminTool.Host.Camera" />
   </Module>
 </Obfuscator>
