@@ -202,7 +202,7 @@ internal sealed class CameraService : IDisposable
     {
         lock (_frameSync)
         {
-            if (!_hasFrame || _latestFrame is null) return null;
+            if (_latestFrame is null) return null;
             return (Bitmap)_latestFrame.Clone();
         }
     }

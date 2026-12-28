@@ -596,6 +596,7 @@ public partial class MainWindow : Window
             CameraStatusText.Text = "Select a camera and format first.";
             return;
         }
+        _lastCameraSnapshot = null;
         CameraPreviewImage.Source = null;
         CameraPreviewPlaceholder.Visibility = Visibility.Visible;
         CameraStatusText.Text = "Waiting for local approval on Host…";
@@ -605,30 +606,25 @@ public partial class MainWindow : Window
     private async void CameraStopBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client is not null) await _client.StopCameraAsync();
+        _lastCameraSnapshot = null;
         CameraPreviewImage.Source = null;
         CameraPreviewPlaceholder.Visibility = Visibility.Visible;
         CameraStatusText.Text = "Camera stopped; host authorization revoked.";
         CameraFpsText.Text = "";
     }
 
-    private async void CameraSnapshotBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (_client is null || CameraDeviceSelector.SelectedItem is not CameraDeviceData device) return;
-        CameraStatusText.Text = "Requesting snapshot from authorized camera…";
-        await _client.RequestCameraSnapshotAsync(device.Id);
-    }
-
     private void CameraSaveBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_lastCameraSnapshot is null || _lastCameraSnapshot.Length == 0)
+        var jpeg = _lastCameraSnapshot;
+        if (jpeg is null || jpeg.Length == 0)
         {
-            CameraStatusText.Text = "Take a snapshot before saving.";
+            CameraStatusText.Text = "Start the camera stream first to save a snapshot.";
             return;
         }
         var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "JPEG image|*.jpg", FileName = $"camera-{DateTime.Now:yyyyMMdd-HHmmss}.jpg" };
         if (dialog.ShowDialog() == true)
         {
-            File.WriteAllBytes(dialog.FileName, _lastCameraSnapshot);
+            File.WriteAllBytes(dialog.FileName, jpeg);
             CameraStatusText.Text = $"Snapshot saved: {dialog.FileName}";
         }
     }
@@ -638,6 +634,7 @@ public partial class MainWindow : Window
         try
         {
             var frame = CameraFrameCodec.Unpack(payload);
+            _lastCameraSnapshot = frame.Jpeg;
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 using var ms = new MemoryStream(frame.Jpeg);
@@ -687,6 +684,7 @@ public partial class MainWindow : Window
                 : (status.Error ?? "Camera stopped.");
             if (!status.Streaming)
             {
+                _lastCameraSnapshot = null;
                 CameraFpsText.Text = "";
                 CameraPreviewImage.Source = null;
                 CameraPreviewPlaceholder.Visibility = Visibility.Visible;

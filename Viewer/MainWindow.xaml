@@ -1124,10 +1124,6 @@
                                         Click="CameraStopBtn_Click"
                                         Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
                                         Margin="0,0,8,8"/>
-                                <Button x:Name="CameraSnapshotBtn" Content="Snapshot"
-                                        Click="CameraSnapshotBtn_Click"
-                                        Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
-                                        Margin="0,0,8,8"/>
                                 <Button x:Name="CameraSaveBtn" Content="Save Snapshot"
                                         Click="CameraSaveBtn_Click"
                                         Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
