@@ -72,6 +72,16 @@ public enum MessageType : byte
     DirectoryList         = 100, // Viewer -> Host: list contents of a remote path
     DirectoryListResponse = 101, // Host -> Viewer: directory entries
     FileDelete            = 102, // Viewer -> Host: delete a remote file or folder
+
+    // ---- Camera ----
+    CameraListRequest  = 110,   // Viewer -> Host: enumerate attached cameras + supported formats
+    CameraListResponse = 111,   // Host -> Viewer: camera devices (or an error string)
+    CameraStart        = 112,   // Viewer -> Host: start live preview on a device/format
+    CameraStop         = 113,   // Viewer -> Host: stop live preview and release the device
+    CameraFrame        = 114,   // Host -> Viewer: one JPEG preview frame
+    CameraSnapshot     = 115,   // Viewer -> Host: grab a single full-resolution still
+    CameraSnapshotResponse = 116, // Host -> Viewer: JPEG still (or an error string)
+    CameraStatus       = 117,   // Host -> Viewer: device state / error banner
 }
 
 public readonly record struct MouseMoveMessage(int X, int Y);
@@ -451,3 +461,51 @@ public readonly record struct DirectoryListResponseMessage(
 );
 
 public readonly record struct FileDeleteMessage(string Path);
+
+// ---- Camera payloads ----
+
+/// <summary>One capture format advertised by a camera (e.g. MJPG 1280x720 @ 30fps).</summary>
+public readonly record struct CameraFormatData(
+    int Width,
+    int Height,
+    int Fps,
+    string SubType        // four-CC pixel format, e.g. "MJPG" / "YUY2" / "NV12"
+);
+
+/// <summary>One camera device on the remote machine.</summary>
+public readonly record struct CameraDeviceData(
+    string Id,            // stable device id (symbolic link) used to select it
+    string Name,          // friendly name for the UI
+    bool IsDefault,
+    CameraFormatData[] Formats
+);
+
+public readonly record struct CameraListRequestMessage();
+
+public readonly record struct CameraListResponseMessage(
+    CameraDeviceData[] Devices,
+    string? Error
+);
+
+public readonly record struct CameraStartMessage(
+    string DeviceId,
+    int Width,
+    int Height,
+    int Fps
+);
+
+public readonly record struct CameraStopMessage();
+
+public readonly record struct CameraSnapshotMessage(string DeviceId);
+
+public readonly record struct CameraSnapshotResponseMessage(
+    string DeviceId,
+    byte[]? Jpeg,
+    string? Error
+);
+
+public readonly record struct CameraStatusMessage(
+    bool Streaming,
+    string? DeviceId,
+    string? Error
+);

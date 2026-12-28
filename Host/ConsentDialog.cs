@@ -48,6 +48,41 @@ public static class ConsentDialog
         return result == DialogResult.Yes;
     }
 
+    /// <summary>Requires an explicit, interactive local decision for camera use.
+    /// Unlike general remote-session consent, this is never bypassed by unattended/silent mode.
+    /// </summary>
+    public static bool RequestCameraConsent(string deviceName, string operation, bool interactiveDesktopAvailable)
+    {
+        if (!interactiveDesktopAvailable)
+            return false; // A Windows Service/session-0 process cannot obtain meaningful local consent.
+
+        var result = DialogResult.No;
+        void Show()
+        {
+            result = MessageBox.Show(
+                $"A remote administrator is requesting to {operation} using this computer's camera.\n\n" +
+                $"Camera: {deviceName}\n" +
+                "Live video and still snapshots will be visible to the connected remote administrator.\n\n" +
+                "Allow camera access for this remote session? Choosing No keeps the camera off.",
+                "Remote Admin - Camera Permission Required",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2,
+                MessageBoxOptions.DefaultDesktopOnly);
+        }
+
+        if (Application.OpenForms.Count > 0)
+        {
+            var form = Application.OpenForms[0];
+            if (form?.InvokeRequired == true) form.Invoke((Action)Show);
+            else Show();
+        }
+        else
+        {
+            Show();
+        }
+
+        return result == DialogResult.Yes;
+    }
+
     private static DialogResult ShowDialog()
     {
         return MessageBox.Show(

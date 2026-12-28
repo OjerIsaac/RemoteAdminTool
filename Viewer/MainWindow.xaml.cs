@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +18,15 @@ public partial class MainWindow : Window
     private string? _activeSessionMachineId;
     private int _remoteWidth;
     private int _remoteHeight;
+    private byte[]? _lastCameraSnapshot;
+    private DateTime _cameraFpsWindowUtc = DateTime.UtcNow;
+    private int _cameraFramesInWindow;
+    private bool _cameraUiUpdating;
+    private sealed record CameraFormatOption(CameraFormatData Format)
+    {
+        public string Label => $"{Format.Width} × {Format.Height} @ {Format.Fps} FPS ({Format.SubType})";
+        public override string ToString() => Label;
+    }
 
     // Auto-reconnect
     private string? _savedRelayUrl;
@@ -90,6 +100,10 @@ public partial class MainWindow : Window
         _client.SystemInventoryReceived += OnSystemInventoryReceived;
         _client.DeviceInfoReceived  += OnDeviceInfoReceived;
         _client.DirectoryListReceived += OnDirectoryListReceived;
+        _client.CameraListReceived += OnCameraListReceived;
+        _client.CameraFrameReceived += OnCameraFrameReceived;
+        _client.CameraSnapshotReceived += OnCameraSnapshotReceived;
+        _client.CameraStatusReceived += OnCameraStatusReceived;
 
         try
         {
@@ -443,6 +457,11 @@ public partial class MainWindow : Window
             _pendingConnectMachineId = null;
 
             _activeSessionMachineId = msg.MachineId;
+        _lastCameraSnapshot = null;
+        CameraPreviewImage.Source = null;
+        CameraPreviewPlaceholder.Visibility = Visibility.Visible;
+        CameraStatusText.Text = "Idle — local approval required on host";
+        CameraFpsText.Text = "";
             _remoteWidth  = msg.ScreenWidth;
             _remoteHeight = msg.ScreenHeight;
             SessionHostName.Text = $"  {msg.MachineName}";
@@ -507,6 +526,172 @@ public partial class MainWindow : Window
         Nodes.Clear(); Tenants.Clear();
         TabTenantsButton.Visibility = Visibility.Collapsed;
         EndSessionUI();
+    }
+
+    // ---- Camera ----
+
+    private async void CameraRefreshBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CameraStatusText.Text = "Refreshing camera list…";
+        if (_client is not null) await _client.RequestCameraListAsync();
+    }
+
+    private void OnCameraListReceived(object? sender, CameraListResponseMessage response)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _cameraUiUpdating = true;
+            try
+            {
+                CameraDeviceSelector.Items.Clear();
+                CameraFormatSelector.Items.Clear();
+                if (!string.IsNullOrWhiteSpace(response.Error))
+                {
+                    CameraStatusText.Text = response.Error;
+                    return;
+                }
+                var devices = response.Devices ?? Array.Empty<CameraDeviceData>();
+                CameraDeviceSelector.DisplayMemberPath = "Name";
+                foreach (var device in devices)
+                    CameraDeviceSelector.Items.Add(device);
+                if (CameraDeviceSelector.Items.Count > 0)
+                {
+                    var defaultIndex = Array.FindIndex(devices, d => d.IsDefault);
+                    CameraDeviceSelector.SelectedIndex = defaultIndex >= 0 ? defaultIndex : 0;
+                    if (CameraDeviceSelector.SelectedItem is CameraDeviceData selectedDevice)
+                    {
+                        foreach (var format in selectedDevice.Formats ?? Array.Empty<CameraFormatData>())
+                            CameraFormatSelector.Items.Add(new CameraFormatOption(format));
+                        if (CameraFormatSelector.Items.Count > 0) CameraFormatSelector.SelectedIndex = 0;
+                    }
+                    CameraStatusText.Text = $"{CameraDeviceSelector.Items.Count} camera(s) found — host approval required";
+                }
+                else
+                {
+                    CameraStatusText.Text = "No cameras detected on the Host.";
+                }
+            }
+            finally { _cameraUiUpdating = false; }
+        });
+    }
+
+    private void CameraDeviceSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_cameraUiUpdating) return;
+        CameraFormatSelector.Items.Clear();
+        if (CameraDeviceSelector.SelectedItem is not CameraDeviceData device) return;
+        foreach (var format in device.Formats ?? Array.Empty<CameraFormatData>())
+            CameraFormatSelector.Items.Add(new CameraFormatOption(format));
+        if (CameraFormatSelector.Items.Count > 0) CameraFormatSelector.SelectedIndex = 0;
+    }
+
+    private void CameraFormatSelector_SelectionChanged(object sender, SelectionChangedEventArgs e) { }
+
+    private async void CameraStartBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+        if (CameraDeviceSelector.SelectedItem is not CameraDeviceData device ||
+            CameraFormatSelector.SelectedItem is not CameraFormatOption option)
+        {
+            CameraStatusText.Text = "Select a camera and format first.";
+            return;
+        }
+        CameraPreviewImage.Source = null;
+        CameraPreviewPlaceholder.Visibility = Visibility.Visible;
+        CameraStatusText.Text = "Waiting for local approval on Host…";
+        await _client.StartCameraAsync(device.Id, option.Format.Width, option.Format.Height, option.Format.Fps);
+    }
+
+    private async void CameraStopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is not null) await _client.StopCameraAsync();
+        CameraPreviewImage.Source = null;
+        CameraPreviewPlaceholder.Visibility = Visibility.Visible;
+        CameraStatusText.Text = "Camera stopped; host authorization revoked.";
+        CameraFpsText.Text = "";
+    }
+
+    private async void CameraSnapshotBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || CameraDeviceSelector.SelectedItem is not CameraDeviceData device) return;
+        CameraStatusText.Text = "Requesting snapshot from authorized camera…";
+        await _client.RequestCameraSnapshotAsync(device.Id);
+    }
+
+    private void CameraSaveBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastCameraSnapshot is null || _lastCameraSnapshot.Length == 0)
+        {
+            CameraStatusText.Text = "Take a snapshot before saving.";
+            return;
+        }
+        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "JPEG image|*.jpg", FileName = $"camera-{DateTime.Now:yyyyMMdd-HHmmss}.jpg" };
+        if (dialog.ShowDialog() == true)
+        {
+            File.WriteAllBytes(dialog.FileName, _lastCameraSnapshot);
+            CameraStatusText.Text = $"Snapshot saved: {dialog.FileName}";
+        }
+    }
+
+    private void OnCameraFrameReceived(object? sender, byte[] payload)
+    {
+        try
+        {
+            var frame = CameraFrameCodec.Unpack(payload);
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                using var ms = new MemoryStream(frame.Jpeg);
+                var bitmap = new BitmapImage();
+                bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.StreamSource = ms; bitmap.EndInit(); bitmap.Freeze();
+                CameraPreviewImage.Source = bitmap;
+                CameraPreviewPlaceholder.Visibility = Visibility.Collapsed;
+                _cameraFramesInWindow++;
+                var now = DateTime.UtcNow;
+                if ((now - _cameraFpsWindowUtc).TotalSeconds >= 1)
+                {
+                    CameraFpsText.Text = $"{_cameraFramesInWindow} FPS · {frame.Width}×{frame.Height}";
+                    _cameraFramesInWindow = 0; _cameraFpsWindowUtc = now;
+                }
+            }));
+        }
+        catch (Exception ex) { Dispatcher.BeginInvoke(new Action(() => CameraStatusText.Text = $"Invalid camera frame: {ex.Message}")); }
+    }
+
+    private void OnCameraSnapshotReceived(object? sender, CameraSnapshotResponseMessage response)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (response.Jpeg is null || response.Jpeg.Length == 0)
+            {
+                CameraStatusText.Text = response.Error ?? "Snapshot failed.";
+                return;
+            }
+            _lastCameraSnapshot = response.Jpeg;
+            using var ms = new MemoryStream(response.Jpeg);
+            var bitmap = new BitmapImage(); bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = ms;
+            bitmap.EndInit(); bitmap.Freeze();
+            CameraPreviewImage.Source = bitmap;
+            CameraPreviewPlaceholder.Visibility = Visibility.Collapsed;
+            CameraStatusText.Text = "Snapshot received. Use Save Snapshot to store it.";
+        });
+    }
+
+    private void OnCameraStatusReceived(object? sender, CameraStatusMessage status)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            CameraStatusText.Text = status.Streaming
+                ? "LIVE — authorized by local user on Host"
+                : (status.Error ?? "Camera stopped.");
+            if (!status.Streaming)
+            {
+                CameraFpsText.Text = "";
+                CameraPreviewImage.Source = null;
+                CameraPreviewPlaceholder.Visibility = Visibility.Visible;
+            }
+        });
     }
 
     // ---- Monitor selector ----
@@ -653,6 +838,15 @@ public partial class MainWindow : Window
     private void EndSessionUI(string? disconnectedMachineId = null)
     {
         var prevMachineId = disconnectedMachineId ?? _activeSessionMachineId;
+        _ = _client?.StopCameraAsync();
+        _lastCameraSnapshot = null;
+        CameraPreviewImage.Source = null;
+        CameraPreviewPlaceholder.Visibility = Visibility.Visible;
+        CameraStatusText.Text = "Idle";
+        CameraFpsText.Text = "";
+        CameraDeviceSelector.Items.Clear();
+        CameraFormatSelector.Items.Clear();
+        CameraPanel.Visibility = Visibility.Collapsed;
         _activeSessionMachineId = null;
         SetSidebarCollapsed(false);
         _remoteWidth = 0;
@@ -700,7 +894,7 @@ public partial class MainWindow : Window
         if (ControlInputCheckBox is not null) ControlInputCheckBox.IsChecked = false;
 
         // Reset tab highlights to Screen as default
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             buttons[i].Background = i == 0 ? ColorBrush("#89b4fa") : ColorBrush("Transparent");
@@ -747,6 +941,12 @@ public partial class MainWindow : Window
         _ = _client?.RequestDeviceInfoAsync();
         _ = _client?.SendStatsRequestAsync(true);
     }
+    private void TabCameraBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSessionTab(5);
+        _ = _client?.RequestCameraListAsync();
+        CameraStatusText.Text = "Loading cameras…";
+    }
 
     private void SetSessionTab(int tab)
     {
@@ -755,6 +955,17 @@ public partial class MainWindow : Window
         FilesPanel.Visibility   = tab == 2 ? Visibility.Visible : Visibility.Collapsed;
         DevicePanel.Visibility  = tab == 3 ? Visibility.Visible : Visibility.Collapsed;
         MonitorPanel.Visibility = tab == 4 ? Visibility.Visible : Visibility.Collapsed;
+        CameraPanel.Visibility = tab == 5 ? Visibility.Visible : Visibility.Collapsed;
+
+        // Camera is stopped immediately when leaving its tab, revoking Host-side permission.
+        if (tab != 5)
+        {
+            _ = _client?.StopCameraAsync();
+            CameraPreviewImage.Source = null;
+            CameraPreviewPlaceholder.Visibility = Visibility.Visible;
+            CameraFpsText.Text = "";
+            CameraStatusText.Text = "Idle";
+        }
 
         // Stop stats when leaving monitor tab
         if (tab != 4) _ = _client?.SendStatsRequestAsync(false);
@@ -771,7 +982,7 @@ public partial class MainWindow : Window
         }
 
         // Update tab button highlight
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             bool active = i == tab;

@@ -415,6 +415,9 @@
                         <Button x:Name="TabMonitorBtn" Content="Monitor"
                                 Click="TabMonitorBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"/>
+                        <Button x:Name="TabCameraBtn" Content="Camera"
+                                Click="TabCameraBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"/>
                     </WrapPanel>
 
                     <ComboBox x:Name="MonitorSelector" Style="{StaticResource DarkComboBox}"
@@ -1054,6 +1057,83 @@
                                 </ListView.View>
                             </ListView>
                         </DockPanel>
+                    </Border>
+
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- TAB: Camera -->
+            <ScrollViewer x:Name="CameraPanel" Grid.Row="1" Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="#11111b">
+                <StackPanel Margin="20,16">
+
+                    <DockPanel Margin="0,0,0,14">
+                        <TextBlock Text="Camera" Foreground="#cba6f7"
+                                   FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CameraStatusText" Text="Idle" Foreground="#6c7086"
+                                   FontSize="11" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    </DockPanel>
+
+                    <!-- Device + format selection -->
+                    <Border Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <TextBlock Text="Device" Foreground="#89b4fa" FontSize="12"
+                                       FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <DockPanel>
+                                <Button x:Name="CameraRefreshBtn" Content="Refresh" DockPanel.Dock="Right"
+                                        Click="CameraRefreshBtn_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="12,4" FontSize="11"
+                                        Margin="8,0,0,0"/>
+                                <ComboBox x:Name="CameraDeviceSelector" Style="{StaticResource DarkComboBox}"
+                                          MinHeight="26" SelectionChanged="CameraDeviceSelector_SelectionChanged"/>
+                            </DockPanel>
+
+                            <TextBlock Text="Format" Foreground="#89b4fa" FontSize="12"
+                                       FontWeight="SemiBold" Margin="0,12,0,6"/>
+                            <ComboBox x:Name="CameraFormatSelector" Style="{StaticResource DarkComboBox}"
+                                      MinHeight="26" SelectionChanged="CameraFormatSelector_SelectionChanged"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Live preview -->
+                    <Border Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,10">
+                                <TextBlock Text="Live Preview" Foreground="#89b4fa" FontSize="12"
+                                           FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CameraFpsText" Text="" Foreground="#6c7086"
+                                           FontSize="11" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                            </DockPanel>
+
+                            <Border Background="#11111b" BorderBrush="#313244" BorderThickness="1"
+                                    CornerRadius="6" MinHeight="240">
+                                <Grid>
+                                    <Image x:Name="CameraPreviewImage" Stretch="Uniform" Margin="4"/>
+                                    <TextBlock x:Name="CameraPreviewPlaceholder" Text="No preview"
+                                               Foreground="#45475a" FontSize="12"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+
+                            <WrapPanel Margin="0,12,0,0">
+                                <Button x:Name="CameraStartBtn" Content="Start Stream"
+                                        Click="CameraStartBtn_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
+                                        Margin="0,0,8,8"/>
+                                <Button x:Name="CameraStopBtn" Content="Stop"
+                                        Click="CameraStopBtn_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
+                                        Margin="0,0,8,8"/>
+                                <Button x:Name="CameraSnapshotBtn" Content="Snapshot"
+                                        Click="CameraSnapshotBtn_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
+                                        Margin="0,0,8,8"/>
+                                <Button x:Name="CameraSaveBtn" Content="Save Snapshot"
+                                        Click="CameraSaveBtn_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="14,5" FontSize="11"
+                                        Margin="0,0,8,8"/>
+                            </WrapPanel>
+                        </StackPanel>
                     </Border>
 
                 </StackPanel>

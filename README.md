@@ -64,6 +64,7 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 | | **Zero File Logs on Disk** | No `logs/` folder or temporary log clutter created on client systems |
 | | **Low-Memory VM Tuning** | .NET 8 DATAS GC, pre-allocated capture buffers, and `EmptyWorkingSet` trimming optimized for 2 GB cloud VMs |
 | **Remote Control** | **Live Desktop (`Screen` Tab)** | Real-time 15 FPS adaptive JPEG DXGI GPU capture (with GDI fallback) and multi-monitor selector |
+| | **Camera (`Camera` Tab)** | Host-to-Viewer live preview and snapshots; requires a separate, explicit local camera approval and shows an active tray indicator with a local stop action |
 | | **Watch-Only & `Control Input`** | Opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` to send mouse clicks, wheel, and keystrokes |
 | | **Smart Bandwidth Saver** | Automatically pauses screen streaming on non-Screen tabs (`Terminal` / `Files` / `Device` / `Monitor`) |
 | | **Elevated Terminal** | Direct-typing interactive **PowerShell** / **CMD** shell with `requireAdministrator` privileges, Up/Down history, and zero duplicate command echo |
@@ -177,6 +178,7 @@ After every publish, `build.ps1` prints the **SHA-256 hash** of the output EXE f
 | **Super Admin Token** | `.env` (gitignored) + Render Env only | Never compiled into any EXE; verified with constant-time `FixedTimeEquals` |
 | **Auto-Update Binaries** | GitHub Releases + Render Env | SHA-256 verified before applying; self-hash loop guard prevents restart loops |
 | **Rate Limiting** | `RelayServer` | 15 connections/IP/min; 5 auth failures trigger a 10-minute IP ban |
+| **Camera Privacy** | Host desktop + tray | Separate local approval for camera access; unattended/silent settings never grant camera permission; Windows Service mode denies camera access; active capture is visible in the Host tray and can be stopped locally |
 
 ---
 

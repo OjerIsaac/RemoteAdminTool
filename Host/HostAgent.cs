@@ -26,9 +26,15 @@ public sealed class HostAgent
     private readonly string _licenseKey;
     private readonly bool _unattendedMode;
     private readonly bool _allowRemoteSilentMode;
+    private readonly bool _interactiveCameraConsentAvailable;
+    private volatile bool _cameraAuthorized;
+    private string? _cameraAuthorizedDeviceId;
+    private DateTime _lastCameraConsentPromptUtc = DateTime.MinValue;
     private readonly IScreenCapture _capture = ScreenCaptureFactory.Create();
     private readonly ScreenCapture _gdiFallback = new();
     private readonly InputInjector _input = new();
+    private readonly RemoteAdminTool.Host.Camera.CameraService _camera = new();
+    private int _cameraFrameSendPending;
 
     private bool _silentMode; // runtime toggle - only effective when _allowRemoteSilentMode is true
     private volatile bool _inActiveSession;
@@ -51,10 +57,11 @@ public sealed class HostAgent
 
     public event EventHandler<bool>? SessionStateChanged;
     public event EventHandler<string>? ConnectionStateChanged;
+    public event EventHandler<bool>? CameraStateChanged;
 
     public HostAgent(string relayUrl, string machineId, string machineName,
         string authToken, string licenseKey, bool unattendedMode = false,
-        bool allowRemoteSilentMode = true)
+        bool allowRemoteSilentMode = true, bool interactiveCameraConsentAvailable = true)
     {
         _relayUrl = relayUrl;
         _machineId = machineId;
@@ -63,6 +70,7 @@ public sealed class HostAgent
         _licenseKey = licenseKey;
         _unattendedMode = unattendedMode;
         _allowRemoteSilentMode = allowRemoteSilentMode;
+        _interactiveCameraConsentAvailable = interactiveCameraConsentAvailable;
     }
 
     /// <summary>
@@ -261,6 +269,8 @@ public sealed class HostAgent
                     }
                     Console.WriteLine("[HostAgent] Session started - admin connected");
                     _inActiveSession = true;
+                    _cameraAuthorized = false;
+                    _cameraAuthorizedDeviceId = null;
                     SessionStateChanged?.Invoke(this, true);
                     try
                     {
@@ -268,7 +278,10 @@ public sealed class HostAgent
                     }
                     finally
                     {
-                        _inActiveSession = false;
+                        _camera.StopPreview();
+                        _cameraAuthorized = false;
+                        _cameraAuthorizedDeviceId = null;
+                        CameraStateChanged?.Invoke(this, false);
                         SessionStateChanged?.Invoke(this, false);
                     }
                     Console.WriteLine("[HostAgent] Session ended - back to idle");
@@ -745,6 +758,26 @@ public sealed class HostAgent
                     }, ct);
                     break;
 
+                case MessageType.CameraListRequest:
+                    _ = Task.Run(() => SendCameraListAsync(ct), ct);
+                    break;
+
+                case MessageType.CameraStart:
+                    await HandleCameraStartAsync(payload, ct);
+                    break;
+
+                case MessageType.CameraStop:
+                    _camera.StopPreview();
+                    _cameraAuthorized = false;
+                    _cameraAuthorizedDeviceId = null;
+                    CameraStateChanged?.Invoke(this, false);
+                    await SendCameraStatusAsync(false, null, null, ct);
+                    break;
+
+                case MessageType.CameraSnapshot:
+                    await HandleCameraSnapshotAsync(payload, ct);
+                    break;
+
                 case MessageType.Heartbeat:
                     break;
 
@@ -753,6 +786,190 @@ public sealed class HostAgent
                     return;
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // CAMERA
+    // -------------------------------------------------------------------------
+
+    /// <summary>Local tray action: immediately stops capture and revokes the current camera grant.</summary>
+    public void RevokeCameraAccess()
+    {
+        _camera.StopPreview();
+        _cameraAuthorized = false;
+        _cameraAuthorizedDeviceId = null;
+        CameraStateChanged?.Invoke(this, false);
+        _ = Task.Run(() => SendCameraStatusAsync(false, null, "Camera access was stopped locally on the Host.", CancellationToken.None));
+    }
+
+    private async Task SendCameraListAsync(CancellationToken ct)
+    {
+        if (_stream is null) return;
+        try
+        {
+            CameraDeviceData[] devices;
+            try
+            {
+                devices = CameraDevices.Enumerate().ToArray();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[HostAgent] Camera enumerate error: {ex.Message}");
+                devices = Array.Empty<CameraDeviceData>();
+            }
+
+            var resp = new CameraListResponseMessage(devices, null);
+            await MessageFraming.WriteFrameAsync(_stream, MessageType.CameraListResponse,
+                JsonSerializer.SerializeToUtf8Bytes(resp), ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] SendCameraList error: {ex.Message}");
+        }
+    }
+
+    private async Task HandleCameraStartAsync(byte[] payload, CancellationToken ct)
+    {
+        string? deviceId = null;
+        try
+        {
+            var req = JsonSerializer.Deserialize<CameraStartMessage>(payload);
+            if (string.IsNullOrWhiteSpace(req.DeviceId))
+                throw new InvalidDataException("Invalid camera request.");
+
+            deviceId = req.DeviceId;
+            var device = CameraDevices.Enumerate().FirstOrDefault(d =>
+                string.Equals(d.Id, req.DeviceId, StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(device.Id))
+                throw new InvalidOperationException("The selected camera is no longer available.");
+
+            // A new device always requires a fresh local approval. Silent/unattended session
+            // settings never authorize camera access.
+            if (!_cameraAuthorized || !string.Equals(_cameraAuthorizedDeviceId, device.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _camera.StopPreview();
+                _cameraAuthorized = false;
+                _cameraAuthorizedDeviceId = null;
+                if (DateTime.UtcNow - _lastCameraConsentPromptUtc < TimeSpan.FromSeconds(5))
+                {
+                    await SendCameraStatusAsync(false, null, "A camera permission decision was just made. Wait before requesting again.", ct);
+                    return;
+                }
+                _lastCameraConsentPromptUtc = DateTime.UtcNow;
+                bool approved = ConsentDialog.RequestCameraConsent(device.Name, "start live video", _interactiveCameraConsentAvailable);
+                Console.WriteLine($"[HostAgent] Camera permission {(approved ? "APPROVED" : "DENIED")} for '{device.Name}' at {DateTimeOffset.UtcNow:O}.");
+                if (!approved)
+                {
+                    await SendCameraStatusAsync(false, null, "Camera access was denied or local consent is unavailable.", ct);
+                    return;
+                }
+                _cameraAuthorized = true;
+                _cameraAuthorizedDeviceId = device.Id;
+            }
+
+            var formats = device.Formats ?? Array.Empty<CameraFormatData>();
+            var match = formats.FirstOrDefault(f => f.Width == req.Width && f.Height == req.Height && f.Fps == req.Fps);
+            if (match.Width <= 0 || match.Height <= 0)
+                match = formats.OrderByDescending(f => f.Width * f.Height).FirstOrDefault();
+            if (match.Width <= 0 || match.Height <= 0)
+                throw new InvalidOperationException("The camera did not advertise a usable video format.");
+
+            _camera.StopPreview();
+            _camera.FrameEncoded -= OnCameraFrameEncoded;
+            _camera.FrameEncoded += OnCameraFrameEncoded;
+            _camera.StreamFailed -= OnCameraStreamFailed;
+            _camera.StreamFailed += OnCameraStreamFailed;
+            _camera.StartPreview(device.Id, match.SubType, match.Width, match.Height, match.Fps);
+            CameraStateChanged?.Invoke(this, true);
+            await SendCameraStatusAsync(true, device.Id, null, ct);
+        }
+        catch (Exception ex)
+        {
+            _camera.StopPreview();
+            _cameraAuthorized = false;
+            _cameraAuthorizedDeviceId = null;
+            CameraStateChanged?.Invoke(this, false);
+            Console.WriteLine($"[HostAgent] Camera start error: {ex.Message}");
+            await SendCameraStatusAsync(false, null, ex.Message, ct);
+        }
+    }
+
+    private async Task HandleCameraSnapshotAsync(byte[] payload, CancellationToken ct)
+    {
+        string deviceId = "";
+        try
+        {
+            var req = JsonSerializer.Deserialize<CameraSnapshotMessage>(payload);
+            deviceId = req.DeviceId ?? "";
+            if (!_cameraAuthorized || !_camera.IsStreaming ||
+                !string.Equals(_cameraAuthorizedDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("Camera snapshot requires an approved, active camera stream.");
+            byte[]? jpeg = await _camera.SnapshotAsync(deviceId, ct);
+            var resp = new CameraSnapshotResponseMessage(deviceId, jpeg,
+                jpeg is null ? "No frame available" : null);
+            await SendCameraPayloadAsync(MessageType.CameraSnapshotResponse, resp, ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] Camera snapshot error: {ex.Message}");
+            var resp = new CameraSnapshotResponseMessage(deviceId, null, ex.Message);
+            await SendCameraPayloadAsync(MessageType.CameraSnapshotResponse, resp, ct);
+        }
+    }
+
+    private async Task SendCameraStatusAsync(bool streaming, string? deviceId, string? error, CancellationToken ct)
+    {
+        var msg = new CameraStatusMessage(streaming, deviceId, error);
+        await SendCameraPayloadAsync(MessageType.CameraStatus, msg, ct);
+    }
+
+    private async Task SendCameraPayloadAsync<T>(MessageType type, T msg, CancellationToken ct)
+    {
+        if (_stream is null) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(_stream, type,
+                JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] Camera send {type} error: {ex.Message}");
+        }
+    }
+
+    private void OnCameraFrameEncoded(byte[] payload)
+    {
+        if (!_cameraAuthorized || !_inActiveSession || Interlocked.Exchange(ref _cameraFrameSendPending, 1) != 0)
+            return; // Drop stale frames rather than queueing video when the network is slower than capture.
+        _ = SendCameraFrameAsync(payload);
+    }
+
+    private async Task SendCameraFrameAsync(byte[] payload)
+    {
+        try
+        {
+            var stream = _stream;
+            if (stream is not null && _cameraAuthorized && _inActiveSession && ReferenceEquals(stream, _stream))
+                await MessageFraming.WriteFrameAsync(stream, MessageType.CameraFrame, payload, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] Camera frame send error: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref _cameraFrameSendPending, 0);
+        }
+    }
+
+    private void OnCameraStreamFailed(string reason)
+    {
+        Console.WriteLine($"[HostAgent] Camera stream failed: {reason}");
+        _camera.StopPreview();
+        _cameraAuthorized = false;
+        _cameraAuthorizedDeviceId = null;
+        CameraStateChanged?.Invoke(this, false);
+        _ = Task.Run(() => SendCameraStatusAsync(false, null, reason, CancellationToken.None));
     }
 
     // -------------------------------------------------------------------------

@@ -10,6 +10,8 @@ namespace RemoteAdminTool.Host;
 public sealed class TrayApplicationContext : ApplicationContext
 {
     private readonly NotifyIcon _notifyIcon;
+    private readonly ToolStripMenuItem _stopCameraItem;
+    public event EventHandler? StopCameraRequested;
 
     public TrayApplicationContext()
     {
@@ -21,6 +23,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         var menu = new ContextMenuStrip();
+        _stopCameraItem = new ToolStripMenuItem("Stop camera streaming") { Enabled = false };
+        _stopCameraItem.Click += (_, _) => StopCameraRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(_stopCameraItem);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApp());
         _notifyIcon.ContextMenuStrip = menu;
     }
@@ -30,6 +36,12 @@ public sealed class TrayApplicationContext : ApplicationContext
         SetStatus(isConnected
             ? "VIEWER CONNECTED"
             : "idle (no viewer connected)");
+    }
+
+    public void SetCameraState(bool isStreaming)
+    {
+        _stopCameraItem.Enabled = isStreaming;
+        SetStatus(isStreaming ? "CAMERA ACTIVE - remote viewer authorized" : "viewer connected");
     }
 
     public void SetStatus(string status)

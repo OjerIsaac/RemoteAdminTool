@@ -142,6 +142,11 @@ try
         {
             trayContext.SetConnectedState(isConnected);
         };
+        agent.CameraStateChanged += (_, isStreaming) =>
+        {
+            trayContext.SetCameraState(isStreaming);
+        };
+        trayContext.StopCameraRequested += (_, _) => agent.RevokeCameraAccess();
 
         agent.ConnectionStateChanged += (_, status) =>
         {

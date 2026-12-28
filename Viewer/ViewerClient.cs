@@ -42,6 +42,12 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<DirectoryListResponseMessage>? DirectoryListReceived;
     public event EventHandler<FileTransferRequestMessage>? FileTransferRequestReceived;
 
+    // ---- Camera events ----
+    public event EventHandler<CameraListResponseMessage>? CameraListReceived;
+    public event EventHandler<byte[]>? CameraFrameReceived;
+    public event EventHandler<CameraSnapshotResponseMessage>? CameraSnapshotReceived;
+    public event EventHandler<CameraStatusMessage>? CameraStatusReceived;
+
     /// <summary>
     /// Connect to the relay server and authenticate.
     /// - Sub-admins: pass their LicenseKey and AdminToken.
@@ -250,6 +256,26 @@ public sealed class ViewerClient : IAsyncDisposable
                         var ftReq = JsonSerializer.Deserialize<FileTransferRequestMessage>(payload);
                         FileTransferRequestReceived?.Invoke(this, ftReq);
                         break;
+
+                    // ---- Camera ----
+                    case MessageType.CameraListResponse:
+                        var camList = JsonSerializer.Deserialize<CameraListResponseMessage>(payload);
+                        CameraListReceived?.Invoke(this, camList);
+                        break;
+
+                    case MessageType.CameraFrame:
+                        CameraFrameReceived?.Invoke(this, payload);
+                        break;
+
+                    case MessageType.CameraSnapshotResponse:
+                        var snapResp = JsonSerializer.Deserialize<CameraSnapshotResponseMessage>(payload);
+                        CameraSnapshotReceived?.Invoke(this, snapResp);
+                        break;
+
+                    case MessageType.CameraStatus:
+                        var camStatus = JsonSerializer.Deserialize<CameraStatusMessage>(payload);
+                        CameraStatusReceived?.Invoke(this, camStatus);
+                        break;
                 }
             }
         }
@@ -258,6 +284,20 @@ public sealed class ViewerClient : IAsyncDisposable
             Disconnected?.Invoke(this, ex.Message);
         }
     }
+
+    // ---- Camera ----
+
+    public Task RequestCameraListAsync() =>
+        SendAsync(MessageType.CameraListRequest, new CameraListRequestMessage());
+
+    public Task StartCameraAsync(string deviceId, int width, int height, int fps) =>
+        SendAsync(MessageType.CameraStart, new CameraStartMessage(deviceId, width, height, fps));
+
+    public Task StopCameraAsync() =>
+        SendAsync(MessageType.CameraStop, new CameraStopMessage());
+
+    public Task RequestCameraSnapshotAsync(string deviceId) =>
+        SendAsync(MessageType.CameraSnapshot, new CameraSnapshotMessage(deviceId));
 
     // ---- Input forwarding ----
 

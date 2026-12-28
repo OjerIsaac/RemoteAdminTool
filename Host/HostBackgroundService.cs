@@ -53,7 +53,8 @@ public sealed class HostBackgroundService : BackgroundService
 
         // Force unattended mode when running as a service (no interactive desktop)
         var agent = new HostAgent(relayUrl, machineId, machineName, authToken, licenseKey,
-            unattendedMode: true, allowRemoteSilentMode: allowRemoteSilentMode);
+            unattendedMode: true, allowRemoteSilentMode: allowRemoteSilentMode,
+            interactiveCameraConsentAvailable: false);
 
         agent.ConnectionStateChanged += (_, status) =>
         {
