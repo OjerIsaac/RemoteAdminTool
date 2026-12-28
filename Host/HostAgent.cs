@@ -29,7 +29,8 @@ public sealed class HostAgent
     private readonly bool _interactiveCameraConsentAvailable;
     private volatile bool _cameraAuthorized;
     private string? _cameraAuthorizedDeviceId;
-    private DateTime _lastCameraConsentPromptUtc = DateTime.MinValue;
+    private DateTime _lastCameraConsentDeniedUtc = DateTime.MinValue;
+    private readonly SemaphoreSlim _cameraStartGate = new(1, 1);
     private readonly IScreenCapture _capture = ScreenCaptureFactory.Create();
     private readonly ScreenCapture _gdiFallback = new();
     private readonly InputInjector _input = new();
@@ -763,11 +764,11 @@ public sealed class HostAgent
                     break;
 
                 case MessageType.CameraStart:
-                    await HandleCameraStartAsync(payload, ct);
+                    _ = Task.Run(() => HandleCameraStartAsync(payload, ct), ct);
                     break;
 
                 case MessageType.CameraStop:
-                    _camera.StopPreview();
+                    try { _camera.StopPreview(); } catch { }
                     _cameraAuthorized = false;
                     _cameraAuthorizedDeviceId = null;
                     CameraStateChanged?.Invoke(this, false);
@@ -829,6 +830,12 @@ public sealed class HostAgent
 
     private async Task HandleCameraStartAsync(byte[] payload, CancellationToken ct)
     {
+        if (!await _cameraStartGate.WaitAsync(0, ct))
+        {
+            await SendCameraStatusAsync(false, null, "A camera start request is already awaiting approval.", ct);
+            return;
+        }
+
         string? deviceId = null;
         try
         {
@@ -849,16 +856,16 @@ public sealed class HostAgent
                 _camera.StopPreview();
                 _cameraAuthorized = false;
                 _cameraAuthorizedDeviceId = null;
-                if (DateTime.UtcNow - _lastCameraConsentPromptUtc < TimeSpan.FromSeconds(5))
+                if (DateTime.UtcNow - _lastCameraConsentDeniedUtc < TimeSpan.FromSeconds(5))
                 {
-                    await SendCameraStatusAsync(false, null, "A camera permission decision was just made. Wait before requesting again.", ct);
+                    await SendCameraStatusAsync(false, null, "Camera access was recently denied. Wait a few seconds before requesting again.", ct);
                     return;
                 }
-                _lastCameraConsentPromptUtc = DateTime.UtcNow;
                 bool approved = ConsentDialog.RequestCameraConsent(device.Name, "start live video", _interactiveCameraConsentAvailable);
                 Console.WriteLine($"[HostAgent] Camera permission {(approved ? "APPROVED" : "DENIED")} for '{device.Name}' at {DateTimeOffset.UtcNow:O}.");
                 if (!approved)
                 {
+                    _lastCameraConsentDeniedUtc = DateTime.UtcNow;
                     await SendCameraStatusAsync(false, null, "Camera access was denied or local consent is unavailable.", ct);
                     return;
                 }
@@ -890,6 +897,10 @@ public sealed class HostAgent
             CameraStateChanged?.Invoke(this, false);
             Console.WriteLine($"[HostAgent] Camera start error: {ex.Message}");
             await SendCameraStatusAsync(false, null, ex.Message, ct);
+        }
+        finally
+        {
+            _cameraStartGate.Release();
         }
     }
 

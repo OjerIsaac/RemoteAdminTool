@@ -14,11 +14,11 @@ namespace RemoteAdminTool.Host.Camera;
 [ComImport, Guid("93E5A4E0-2D50-11D2-ABFA-00A0C9C6E38D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface ICaptureGraphBuilder2
 {
-    [PreserveSig] int SetFiltergraph(IntPtr pfg);
-    [PreserveSig] int GetFiltergraph(out IntPtr ppfg);
+    [PreserveSig] int SetFiltergraph(IGraphBuilder pfg);
+    [PreserveSig] int GetFiltergraph(out IGraphBuilder ppfg);
     [PreserveSig] int SetOutputFileName(ref Guid pType, [MarshalAs(UnmanagedType.LPWStr)] string lpstrFile, out IntPtr ppf, out IntPtr ppSink);
     [PreserveSig] int FindInterface(IntPtr pCategory, IntPtr pType, [MarshalAs(UnmanagedType.LPStruct)] Guid riid, [MarshalAs(UnmanagedType.IUnknown)] object pUnkOuter, [MarshalAs(UnmanagedType.IUnknown)] out object ppint);
-    [PreserveSig] int RenderStream(IntPtr pCategory, IntPtr pType, [MarshalAs(UnmanagedType.IUnknown)] object pSource, [MarshalAs(UnmanagedType.IUnknown)] object pfCompressor, [MarshalAs(UnmanagedType.IUnknown)] object pfRenderer);
+    [PreserveSig] int RenderStream(IntPtr pCategory, IntPtr pType, [MarshalAs(UnmanagedType.IUnknown)] object pSource, IBaseFilter? pfCompressor, IBaseFilter? pfRenderer);
     [PreserveSig] int ControlStream(IntPtr pCategory, IntPtr pType, [MarshalAs(UnmanagedType.IUnknown)] object pFilter, short[] pstart, short[] pstop, short wStartCookie, short wStopCookie);
     [PreserveSig] int AllocCapFile([MarshalAs(UnmanagedType.LPWStr)] string lpstrFile, long dwlSize);
     [PreserveSig] int CopyCaptureFile([MarshalAs(UnmanagedType.LPWStr)] string lpwstrOld, [MarshalAs(UnmanagedType.LPWStr)] string lpwstrNew, int fAllowEscAbort, IntPtr pCallback);
@@ -98,7 +98,7 @@ internal interface ISampleGrabber
     [PreserveSig] int SetBufferSamples([MarshalAs(UnmanagedType.Bool)] bool bufferThem);
     [PreserveSig] int GetCurrentBuffer(ref int pBufferSize, IntPtr pBuffer);
     [PreserveSig] int GetCurrentSample(out IntPtr ppSample);
-    [PreserveSig] int SetCallback(ISampleGrabberCB pCallback, int whichMethodToCallback);
+    [PreserveSig] int SetCallback(ISampleGrabberCB? pCallback, int whichMethodToCallback);
 }
 
 [ComImport, Guid("0579154A-2B53-4994-B0D0-E773148EFF85"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -179,11 +179,11 @@ internal sealed class CameraCapture : IDisposable
                 ?? throw new InvalidOperationException("DirectShow filter graph is missing.");
 
             _graph = (IGraphBuilder)Activator.CreateInstance(graphType)!;
-            var graphUnk = Marshal.GetIUnknownForObject(_graph);
-            try { Check(_builder.SetFiltergraph(graphUnk), "SetFiltergraph"); }
-            finally { Marshal.Release(graphUnk); }
+            Check(_builder.SetFiltergraph(_graph), "SetFiltergraph");
 
-            _grabberFilter = (IBaseFilter)new SampleGrabber();
+            var grabberType = Type.GetTypeFromCLSID(new Guid("C1F400A0-3F08-11D3-9F0B-006008039E37"))
+                ?? throw new InvalidOperationException("DirectShow SampleGrabber filter is missing.");
+            _grabberFilter = (IBaseFilter)Activator.CreateInstance(grabberType)!;
             _grabber = (ISampleGrabber)_grabberFilter;
 
             var requestedSubType = FourCcToSubType(fourCc);
@@ -193,7 +193,9 @@ internal sealed class CameraCapture : IDisposable
             _grabber.SetOneShot(false);
             _grabber.SetCallback(_callback, 1); // 1 = BufferCB
 
-            _nullRenderer = (IBaseFilter)new NullRenderer();
+            var nullRendererType = Type.GetTypeFromCLSID(CameraDevices.NullRendererClsid)
+                ?? throw new InvalidOperationException("DirectShow NullRenderer filter is missing.");
+            _nullRenderer = (IBaseFilter)Activator.CreateInstance(nullRendererType)!;
 
             Check(_graph.AddFilter(_source, "Camera"), "AddFilter(camera)");
             Check(_graph.AddFilter(_grabberFilter, "Grabber"), "AddFilter(grabber)");
@@ -261,6 +263,7 @@ internal sealed class CameraCapture : IDisposable
         bool gotMediaType = false;
         try
         {
+            Marshal.StructureToPtr(default(AMMediaType), mediaTypePtr, false);
             Check(_grabber.GetConnectedMediaType(mediaTypePtr), "GetConnectedMediaType");
             mediaType = Marshal.PtrToStructure<AMMediaType>(mediaTypePtr);
             gotMediaType = true;
@@ -410,7 +413,9 @@ internal sealed class CameraCapture : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            _running = false;
 
+            try { _grabber?.SetCallback(null, 1); } catch { }
             try { _control?.Stop(); } catch { }
 
             try

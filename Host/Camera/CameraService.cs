@@ -131,7 +131,7 @@ internal sealed class CameraService : IDisposable
                 var live = TakeLatestFrame();
                 if (live is not null)
                 {
-                    using (live) return Encode(live);
+                    using (live) return EncodeJpeg(live).Jpeg;
                 }
                 await Task.Delay(75, timeout.Token).ConfigureAwait(false);
             }
@@ -179,7 +179,7 @@ internal sealed class CameraService : IDisposable
             var frame = await tcs.Task.ConfigureAwait(false);
 
             using (frame)
-                return Encode(frame);
+                return EncodeJpeg(frame).Jpeg;
         }
         finally
         {
@@ -233,7 +233,7 @@ internal sealed class CameraService : IDisposable
 
                 byte[] payload;
                 using (frame)
-                    payload = Encode(frame);
+                    payload = EncodeFrame(frame);
 
                 FrameEncoded?.Invoke(payload);
             }
@@ -249,8 +249,15 @@ internal sealed class CameraService : IDisposable
         }
     }
 
-    /// <summary>Scales down oversized frames and encodes them as JPEG.</summary>
-    private static byte[] Encode(Bitmap source)
+    /// <summary>Scales down oversized frames and encodes them as wire-packed preview frames.</summary>
+    private static byte[] EncodeFrame(Bitmap source)
+    {
+        var (width, height, jpeg) = EncodeJpeg(source);
+        return CameraFrameCodec.Pack(width, height, jpeg);
+    }
+
+    /// <summary>Scales down oversized frames and encodes them as raw JPEG bytes.</summary>
+    private static (int Width, int Height, byte[] Jpeg) EncodeJpeg(Bitmap source)
     {
         Bitmap? scaled = null;
         try
@@ -279,7 +286,7 @@ internal sealed class CameraService : IDisposable
                 target.Save(ms, encoder, parameters);
             }
 
-            return CameraFrameCodec.Pack(target.Width, target.Height, ms.ToArray());
+            return (target.Width, target.Height, ms.ToArray());
         }
         finally
         {
