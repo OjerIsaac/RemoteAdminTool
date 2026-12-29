@@ -312,7 +312,9 @@ public sealed class ConnectionHub
             WebSocket = ws,
             Stream = stream,
             TenantId = tenantKey,
-            IsSuperAdmin = isSuperAdmin
+            IsSuperAdmin = isSuperAdmin,
+            OperatorId = isSuperAdmin ? "superadmin" : $"tenant:{tenant!.TenantId}",
+            OperatorDisplayName = isSuperAdmin ? "Super Admin" : tenant!.DisplayName
         };
 
         _admins[tenantKey] = admin;
@@ -767,4 +769,6 @@ public sealed class ConnectedAdmin
     public required WebSocketStreamAdapter Stream { get; init; }
     public required string TenantId { get; init; }   // "*" for super admin
     public required bool IsSuperAdmin { get; init; }
+    public string OperatorId { get; init; } = "unknown";
+    public string OperatorDisplayName { get; init; } = "Authorized Admin";
 }

@@ -37,6 +37,12 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.Camera.CameraService _camera = new();
     private int _cameraFrameSendPending;
 
+    // Consent-Based Remote Desktop (VNC) — isolated from legacy Screen/Terminal/Files/Camera tabs
+    private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopAuthorizationManager _remoteDesktopAuth;
+    private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopService _remoteDesktopService;
+    private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController _remoteDesktopInput;
+    private readonly SemaphoreSlim _remoteDesktopRequestGate = new(1, 1);
+
     private bool _silentMode; // runtime toggle - only effective when _allowRemoteSilentMode is true
     private volatile bool _inActiveSession;
     private volatile bool _streamScreenFrames = true;
@@ -59,6 +65,18 @@ public sealed class HostAgent
     public event EventHandler<bool>? SessionStateChanged;
     public event EventHandler<string>? ConnectionStateChanged;
     public event EventHandler<bool>? CameraStateChanged;
+    public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName)>? RemoteDesktopStateChanged;
+
+    private sealed class WinFormsRemoteDesktopConsentPrompter : RemoteAdminTool.Host.RemoteDesktop.IRemoteDesktopConsentPrompter
+    {
+        private readonly bool _interactiveDesktopAvailable;
+        public WinFormsRemoteDesktopConsentPrompter(bool interactiveDesktopAvailable) =>
+            _interactiveDesktopAvailable = interactiveDesktopAvailable;
+
+        public RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopConsentDecision Prompt(
+            string operatorDisplayName, string operatorId, RemoteDesktopAccessMode requestedMode, bool isEscalation) =>
+            ConsentDialog.RequestRemoteDesktopConsent(operatorDisplayName, operatorId, requestedMode, isEscalation, _interactiveDesktopAvailable);
+    }
 
     public HostAgent(string relayUrl, string machineId, string machineName,
         string authToken, string licenseKey, bool unattendedMode = false,
@@ -72,6 +90,15 @@ public sealed class HostAgent
         _unattendedMode = unattendedMode;
         _allowRemoteSilentMode = allowRemoteSilentMode;
         _interactiveCameraConsentAvailable = interactiveCameraConsentAvailable;
+
+        bool rdInteractive = interactiveCameraConsentAvailable && Environment.UserInteractive;
+        _remoteDesktopAuth = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopAuthorizationManager(
+            interactiveDesktopAvailable: rdInteractive,
+            prompter: new WinFormsRemoteDesktopConsentPrompter(rdInteractive),
+            auditSink: ev => Console.WriteLine($"[RemoteDesktop][Audit] {ev.TimestampUtc:O} {ev.EventType} mode={ev.Mode} session={ev.SessionId ?? "-"} op={ev.OperatorId ?? "-"}: {ev.Details}"));
+        _remoteDesktopService = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopService(_remoteDesktopAuth);
+        _remoteDesktopInput = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController(
+            new RemoteAdminTool.Host.RemoteDesktop.Win32RemoteDesktopInputSink(_input));
     }
 
     /// <summary>
@@ -330,9 +357,10 @@ public sealed class HostAgent
         var finished = await Task.WhenAny(sendTask, receiveTask);
         cts.Cancel();
 
-        // Clean up shell + stats when session ends
+        // Clean up shell, stats, and consent-based Remote Desktop when session ends
         StopShell();
         StopStats();
+        StopRemoteDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
 
         try { await Task.WhenAll(sendTask, receiveTask); }
         catch { /* expected once cancelled */ }
@@ -779,6 +807,22 @@ public sealed class HostAgent
                     await HandleCameraSnapshotAsync(payload, ct);
                     break;
 
+                case MessageType.RemoteDesktopRequest:
+                    _ = Task.Run(() => HandleRemoteDesktopRequestAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.RemoteDesktopStart:
+                    await HandleRemoteDesktopStartAsync(payload, ct);
+                    break;
+
+                case MessageType.RemoteDesktopStop:
+                    HandleRemoteDesktopStopFromViewer(payload);
+                    break;
+
+                case MessageType.RemoteDesktopInput:
+                    HandleRemoteDesktopInput(payload);
+                    break;
+
                 case MessageType.Heartbeat:
                     break;
 
@@ -980,6 +1024,251 @@ public sealed class HostAgent
         _cameraAuthorizedDeviceId = null;
         CameraStateChanged?.Invoke(this, false);
         _ = Task.Run(() => SendCameraStatusAsync(false, null, reason, CancellationToken.None));
+    }
+
+    // -------------------------------------------------------------------------
+    // CONSENT-BASED REMOTE DESKTOP (VNC)
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Local tray / floating-banner action: immediately stops Remote Desktop streaming,
+    /// releases all held remote inputs, revokes authorization, and notifies the Viewer.
+    /// </summary>
+    public void RevokeRemoteDesktop(string reason = "Stopped by local user on Host.")
+    {
+        StopRemoteDesktopLocal(reason, revokedByHost: true, notifyViewer: true);
+    }
+
+    private void StopRemoteDesktopLocal(string reason, bool revokedByHost, bool notifyViewer)
+    {
+        _remoteDesktopService.StopStreaming();
+        _remoteDesktopInput.ReleaseAllHeldInputs();
+        var stoppedSessionId = _remoteDesktopAuth.EndSession(reason, revokedByHost);
+        RemoteDesktopStateChanged?.Invoke(this, (RemoteDesktopAccessMode.None, null));
+
+        if (notifyViewer && _stream is not null)
+        {
+            var sid = stoppedSessionId ?? Guid.Empty.ToString("D");
+            var stopMsg = new RemoteDesktopStopMessage(
+                RemoteDesktopProtocol.ProtocolVersion,
+                sid,
+                reason,
+                revokedByHost);
+            var statusMsg = new RemoteDesktopStatusMessage(
+                RemoteDesktopProtocol.ProtocolVersion,
+                sid,
+                revokedByHost ? RemoteDesktopSessionState.Revoked : RemoteDesktopSessionState.Disconnected,
+                RemoteDesktopAccessMode.None,
+                reason);
+
+            _ = Task.Run(async () =>
+            {
+                await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStop, stopMsg, CancellationToken.None);
+                await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, statusMsg, CancellationToken.None);
+            });
+        }
+    }
+
+    private async Task HandleRemoteDesktopRequestAsync(byte[] payload, CancellationToken ct)
+    {
+        if (!await _remoteDesktopRequestGate.WaitAsync(0, ct))
+        {
+            var busyDenial = new RemoteDesktopDenialMessage(
+                RemoteDesktopProtocol.ProtocolVersion,
+                Guid.Empty.ToString("D"),
+                RemoteDesktopAccessMode.None,
+                "Another Remote Desktop approval prompt is already active on the Host.");
+            await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopDenial, busyDenial, ct);
+            return;
+        }
+
+        try
+        {
+            var req = JsonSerializer.Deserialize<RemoteDesktopRequestMessage>(payload);
+            var result = _remoteDesktopAuth.HandleRequest(req);
+
+            if (!result.Approved)
+            {
+                var denial = new RemoteDesktopDenialMessage(
+                    RemoteDesktopProtocol.ProtocolVersion,
+                    req.SessionId,
+                    req.RequestedMode,
+                    result.DenialReason ?? "Remote Desktop request was denied.");
+                await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopDenial, denial, ct);
+
+                // If escalation failed while VIEW_ONLY is still active, re-affirm VIEW_ONLY status cleanly.
+                if (req.IsEscalation && _remoteDesktopAuth.ActiveMode == RemoteDesktopAccessMode.ViewOnly)
+                {
+                    var bounds = _remoteDesktopService.GetMonitorBounds(req.MonitorIndex);
+                    await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, new RemoteDesktopStatusMessage(
+                        RemoteDesktopProtocol.ProtocolVersion,
+                        req.SessionId,
+                        RemoteDesktopSessionState.ActiveViewOnly,
+                        RemoteDesktopAccessMode.ViewOnly,
+                        result.DenialReason ?? "Escalation denied; session remains VIEW_ONLY.",
+                        bounds.Width,
+                        bounds.Height,
+                        _remoteDesktopAuth.ExpiresAtUtc), ct);
+                }
+                else
+                {
+                    RemoteDesktopStateChanged?.Invoke(this, (RemoteDesktopAccessMode.None, null));
+                }
+                return;
+            }
+
+            var monBounds = _remoteDesktopService.GetMonitorBounds(req.MonitorIndex);
+            _remoteDesktopInput.UpdateMonitorBounds(monBounds.OffsetX, monBounds.OffsetY, monBounds.Width, monBounds.Height);
+
+            var approval = new RemoteDesktopApprovalMessage(
+                RemoteDesktopProtocol.ProtocolVersion,
+                req.SessionId,
+                result.GrantedMode,
+                req.OperatorId,
+                result.ExpiresAtUtc ?? DateTimeOffset.UtcNow.AddHours(4),
+                monBounds.Width,
+                monBounds.Height,
+                req.MonitorIndex);
+
+            await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopApproval, approval, ct);
+
+            var activeState = result.GrantedMode == RemoteDesktopAccessMode.ViewAndControl
+                ? RemoteDesktopSessionState.ActiveViewAndControl
+                : RemoteDesktopSessionState.ActiveViewOnly;
+
+            await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, new RemoteDesktopStatusMessage(
+                RemoteDesktopProtocol.ProtocolVersion,
+                req.SessionId,
+                activeState,
+                result.GrantedMode,
+                result.GrantedMode == RemoteDesktopAccessMode.ViewAndControl
+                    ? "Authorized for VIEW & CONTROL"
+                    : "Authorized for VIEW ONLY",
+                monBounds.Width,
+                monBounds.Height,
+                result.ExpiresAtUtc), ct);
+
+            // Show persistent visible active indicator on Host desktop & tray.
+            RemoteDesktopStateChanged?.Invoke(this, (result.GrantedMode, _remoteDesktopAuth.ActiveOperatorDisplayName));
+
+            // Start streaming immediately if this was a fresh approval (escalation keeps existing stream running).
+            if (!req.IsEscalation)
+            {
+                _remoteDesktopService.StartStreaming(
+                    req.SessionId,
+                    req.MonitorIndex,
+                    targetFps: 15,
+                    quality: 60,
+                    sendFrameAsync: SendRemoteDesktopFrameBytesAsync,
+                    onAuthorizationExpired: reason => StopRemoteDesktopLocal(reason, revokedByHost: false, notifyViewer: true));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RemoteDesktop] Request handling error: {ex.Message}");
+            StopRemoteDesktopLocal($"Remote Desktop error: {ex.Message}", revokedByHost: false, notifyViewer: true);
+        }
+        finally
+        {
+            _remoteDesktopRequestGate.Release();
+        }
+    }
+
+    private async Task HandleRemoteDesktopStartAsync(byte[] payload, CancellationToken ct)
+    {
+        try
+        {
+            var start = JsonSerializer.Deserialize<RemoteDesktopStartMessage>(payload);
+            if (!_remoteDesktopAuth.ValidateStart(start, out var reason))
+            {
+                await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, new RemoteDesktopStatusMessage(
+                    RemoteDesktopProtocol.ProtocolVersion,
+                    start.SessionId,
+                    RemoteDesktopSessionState.Error,
+                    _remoteDesktopAuth.ActiveMode,
+                    reason ?? "Unauthorized RemoteDesktopStart."), ct);
+                return;
+            }
+
+            var monBounds = _remoteDesktopService.GetMonitorBounds(start.MonitorIndex);
+            _remoteDesktopInput.UpdateMonitorBounds(monBounds.OffsetX, monBounds.OffsetY, monBounds.Width, monBounds.Height);
+            _remoteDesktopService.UpdateConfiguration(start.MonitorIndex, start.TargetFps, start.Quality);
+
+            var activeState = _remoteDesktopAuth.ActiveMode == RemoteDesktopAccessMode.ViewAndControl
+                ? RemoteDesktopSessionState.ActiveViewAndControl
+                : RemoteDesktopSessionState.ActiveViewOnly;
+
+            await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, new RemoteDesktopStatusMessage(
+                RemoteDesktopProtocol.ProtocolVersion,
+                start.SessionId,
+                activeState,
+                _remoteDesktopAuth.ActiveMode,
+                $"Monitor {start.MonitorIndex + 1} ({monBounds.Width}×{monBounds.Height})",
+                monBounds.Width,
+                monBounds.Height,
+                _remoteDesktopAuth.ExpiresAtUtc), ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RemoteDesktop] Start/config error: {ex.Message}");
+        }
+    }
+
+    private void HandleRemoteDesktopStopFromViewer(byte[] payload)
+    {
+        string reason = "Viewer disconnected Remote Desktop.";
+        try
+        {
+            var stop = JsonSerializer.Deserialize<RemoteDesktopStopMessage>(payload);
+            if (!string.IsNullOrWhiteSpace(stop.Reason)) reason = stop.Reason;
+        }
+        catch { }
+
+        StopRemoteDesktopLocal(reason, revokedByHost: false, notifyViewer: false);
+    }
+
+    private void HandleRemoteDesktopInput(byte[] payload)
+    {
+        try
+        {
+            var input = JsonSerializer.Deserialize<RemoteDesktopInputMessage>(payload);
+            if (!_remoteDesktopAuth.ValidateInput(input, _remoteDesktopAuth.ActiveOperatorId, out _))
+                return; // Authoritative Host-side rejection (VIEW_ONLY, expired, or invalid SessionId)
+
+            _remoteDesktopInput.Apply(input);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RemoteDesktop] Input error: {ex.Message}");
+        }
+    }
+
+    private async Task SendRemoteDesktopFrameBytesAsync(byte[] framePayload, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null || !_inActiveSession) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, MessageType.RemoteDesktopFrame, framePayload, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[RemoteDesktop] Frame send error: {ex.Message}");
+        }
+    }
+
+    private async Task SendRemoteDesktopPayloadAsync<T>(MessageType type, T msg, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, type, JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[RemoteDesktop] Send {type} error: {ex.Message}");
+        }
     }
 
     // -------------------------------------------------------------------------

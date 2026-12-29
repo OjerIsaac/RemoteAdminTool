@@ -12,6 +12,7 @@ public sealed class SessionRelay
 {
     private readonly ConnectedAdmin _admin;
     private readonly ConnectedHost _host;
+    private readonly RemoteDesktopRelayRouter _remoteDesktopRouter;
     private readonly SemaphoreSlim _adminWriteLock = new(1, 1);
     private readonly SemaphoreSlim _hostWriteLock = new(1, 1);
     private int _stopped;
@@ -20,6 +21,7 @@ public sealed class SessionRelay
     {
         _admin = admin;
         _host = host;
+        _remoteDesktopRouter = new RemoteDesktopRelayRouter(admin.OperatorId, admin.OperatorDisplayName);
     }
 
     /// <summary>
@@ -28,6 +30,17 @@ public sealed class SessionRelay
     public async Task ForwardToAdminAsync(MessageType type, byte[] payload, CancellationToken ct)
     {
         if (Volatile.Read(ref _stopped) == 1) return;
+
+        if (RemoteDesktopProtocol.IsRemoteDesktopMessage(type))
+        {
+            var (forward, checkedPayload, rejectReason) = _remoteDesktopRouter.ProcessHostToAdmin(type, payload);
+            if (!forward)
+            {
+                Console.WriteLine($"[Relay][RemoteDesktop] Blocked Host->Admin {type}: {rejectReason}");
+                return;
+            }
+            payload = checkedPayload;
+        }
 
         try
         {
@@ -52,11 +65,22 @@ public sealed class SessionRelay
 
     /// <summary>
     /// Called by the hub when the admin sends an input or command message that should
-    /// be forwarded to the host (MouseMove, KeyEvent, ShellInput, StatsRequest, etc.).
+    /// be forwarded to the host (MouseMove, KeyEvent, ShellInput, StatsRequest, RemoteDesktop*, etc.).
     /// </summary>
     public async Task ForwardToHostAsync(MessageType type, byte[] payload, CancellationToken ct)
     {
         if (Volatile.Read(ref _stopped) == 1) return;
+
+        if (RemoteDesktopProtocol.IsRemoteDesktopMessage(type))
+        {
+            var (forward, checkedPayload, rejectReason) = _remoteDesktopRouter.ProcessAdminToHost(type, payload);
+            if (!forward)
+            {
+                Console.WriteLine($"[Relay][RemoteDesktop] Blocked Admin->Host {type}: {rejectReason}");
+                return;
+            }
+            payload = checkedPayload;
+        }
 
         try
         {
@@ -84,8 +108,9 @@ public sealed class SessionRelay
         if (Interlocked.Exchange(ref _stopped, 1) == 1) return;
 
         _host.ActiveSession = null;
+        var rdStopPayload = _remoteDesktopRouter.EndSessionAndBuildStopPayload("Session disconnected.", revokedByHost: false);
 
-        // Best effort notify host that session ended so it resets state (stops screen capture, stats, shell)
+        // Best effort notify host (and admin if Remote Desktop was active) so both sides reset cleanly
         _ = Task.Run(async () =>
         {
             try
@@ -95,6 +120,11 @@ public sealed class SessionRelay
                 {
                     if (_host.WebSocket.State == WebSocketState.Open)
                     {
+                        if (rdStopPayload is not null)
+                        {
+                            await MessageFraming.WriteFrameAsync(_host.Stream, MessageType.RemoteDesktopStop,
+                                rdStopPayload, CancellationToken.None);
+                        }
                         await MessageFraming.WriteFrameAsync(_host.Stream, MessageType.DisconnectFromHost,
                             Array.Empty<byte>(), CancellationToken.None);
                     }
@@ -105,6 +135,27 @@ public sealed class SessionRelay
                 }
             }
             catch { /* best effort */ }
+
+            if (rdStopPayload is not null)
+            {
+                try
+                {
+                    await _adminWriteLock.WaitAsync();
+                    try
+                    {
+                        if (_admin.WebSocket.State == WebSocketState.Open)
+                        {
+                            await MessageFraming.WriteFrameAsync(_admin.Stream, MessageType.RemoteDesktopStop,
+                                rdStopPayload, CancellationToken.None);
+                        }
+                    }
+                    finally
+                    {
+                        _adminWriteLock.Release();
+                    }
+                }
+                catch { /* best effort */ }
+            }
         });
     }
 }

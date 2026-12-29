@@ -148,6 +148,13 @@ try
         };
         trayContext.StopCameraRequested += (_, _) => agent.RevokeCameraAccess();
 
+        agent.RemoteDesktopStateChanged += (_, state) =>
+        {
+            trayContext.SetRemoteDesktopState(state.Mode, state.OperatorDisplayName);
+        };
+        trayContext.StopRemoteDesktopRequested += (_, _) =>
+            agent.RevokeRemoteDesktop("Stopped by local user on Host.");
+
         agent.ConnectionStateChanged += (_, status) =>
         {
             Log.Information("[HostAgent] {Status}", status);

@@ -16,5 +16,7 @@
     <SkipType name="RemoteAdminTool.Host.HostConstants" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <!-- Preserve DirectShow COM interop interfaces and callback vtables -->
     <SkipNamespace name="RemoteAdminTool.Host.Camera" />
+    <!-- Preserve Remote Desktop consent/authorization APIs for unit tests and WinForms UI -->
+    <SkipNamespace name="RemoteAdminTool.Host.RemoteDesktop" />
   </Module>
 </Obfuscator>

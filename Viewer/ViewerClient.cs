@@ -48,6 +48,13 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<CameraSnapshotResponseMessage>? CameraSnapshotReceived;
     public event EventHandler<CameraStatusMessage>? CameraStatusReceived;
 
+    // ---- Consent-Based Remote Desktop (VNC) events ----
+    public event EventHandler<RemoteDesktopApprovalMessage>? RemoteDesktopApprovalReceived;
+    public event EventHandler<RemoteDesktopDenialMessage>? RemoteDesktopDenialReceived;
+    public event EventHandler<RemoteDesktopStopMessage>? RemoteDesktopStopReceived;
+    public event EventHandler<byte[]>? RemoteDesktopFrameReceived;
+    public event EventHandler<RemoteDesktopStatusMessage>? RemoteDesktopStatusReceived;
+
     /// <summary>
     /// Connect to the relay server and authenticate.
     /// - Sub-admins: pass their LicenseKey and AdminToken.
@@ -287,6 +294,31 @@ public sealed class ViewerClient : IAsyncDisposable
                         var camStatus = JsonSerializer.Deserialize<CameraStatusMessage>(payload);
                         CameraStatusReceived?.Invoke(this, camStatus);
                         break;
+
+                    // ---- Consent-Based Remote Desktop (VNC) ----
+                    case MessageType.RemoteDesktopApproval:
+                        var rdApproval = JsonSerializer.Deserialize<RemoteDesktopApprovalMessage>(payload);
+                        RemoteDesktopApprovalReceived?.Invoke(this, rdApproval);
+                        break;
+
+                    case MessageType.RemoteDesktopDenial:
+                        var rdDenial = JsonSerializer.Deserialize<RemoteDesktopDenialMessage>(payload);
+                        RemoteDesktopDenialReceived?.Invoke(this, rdDenial);
+                        break;
+
+                    case MessageType.RemoteDesktopStop:
+                        var rdStop = JsonSerializer.Deserialize<RemoteDesktopStopMessage>(payload);
+                        RemoteDesktopStopReceived?.Invoke(this, rdStop);
+                        break;
+
+                    case MessageType.RemoteDesktopFrame:
+                        RemoteDesktopFrameReceived?.Invoke(this, payload);
+                        break;
+
+                    case MessageType.RemoteDesktopStatus:
+                        var rdStatus = JsonSerializer.Deserialize<RemoteDesktopStatusMessage>(payload);
+                        RemoteDesktopStatusReceived?.Invoke(this, rdStatus);
+                        break;
                 }
             }
         }
@@ -309,6 +341,40 @@ public sealed class ViewerClient : IAsyncDisposable
 
     public Task RequestCameraSnapshotAsync(string deviceId) =>
         SendAsync(MessageType.CameraSnapshot, new CameraSnapshotMessage(deviceId));
+
+    // ---- Consent-Based Remote Desktop (VNC) ----
+
+    public Task RequestRemoteDesktopAsync(
+        string sessionId,
+        RemoteDesktopAccessMode requestedMode,
+        bool isEscalation = false,
+        int monitorIndex = 0) =>
+        SendAsync(MessageType.RemoteDesktopRequest, new RemoteDesktopRequestMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            sessionId,
+            requestedMode,
+            OperatorId: "",          // Stamped authoritatively by RelayServer from authenticated session
+            OperatorDisplayName: "", // Stamped authoritatively by RelayServer from authenticated session
+            IsEscalation: isEscalation,
+            MonitorIndex: monitorIndex));
+
+    public Task StartRemoteDesktopAsync(string sessionId, int monitorIndex = 0, int targetFps = 15, int quality = 60) =>
+        SendAsync(MessageType.RemoteDesktopStart, new RemoteDesktopStartMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            sessionId,
+            monitorIndex,
+            targetFps,
+            quality));
+
+    public Task StopRemoteDesktopAsync(string sessionId, string reason = "Viewer disconnected Remote Desktop.") =>
+        SendAsync(MessageType.RemoteDesktopStop, new RemoteDesktopStopMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            sessionId,
+            reason,
+            RevokedByHost: false));
+
+    public Task SendRemoteDesktopInputAsync(RemoteDesktopInputMessage input) =>
+        SendAsync(MessageType.RemoteDesktopInput, input);
 
     // ---- Input forwarding ----
 

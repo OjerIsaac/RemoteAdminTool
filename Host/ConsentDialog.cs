@@ -1,4 +1,7 @@
+using System.Drawing;
 using System.Windows.Forms;
+using RemoteAdminTool.Host.RemoteDesktop;
+using RemoteAdminTool.Shared;
 
 namespace RemoteAdminTool.Host;
 
@@ -81,6 +84,188 @@ public static class ConsentDialog
         }
 
         return result == DialogResult.Yes;
+    }
+
+    /// <summary>
+    /// Explicit local interactive consent prompt for Consent-Based Remote Desktop (VNC).
+    /// Supports dual-mode authorization (VIEW_ONLY vs VIEW_AND_CONTROL) and escalation requests.
+    /// NEVER bypassed by silent mode, unattended mode, admin privileges, or Windows Service execution.
+    /// Defaults to Deny.
+    /// </summary>
+    public static RemoteDesktopConsentDecision RequestRemoteDesktopConsent(
+        string operatorDisplayName,
+        string operatorId,
+        RemoteDesktopAccessMode requestedMode,
+        bool isEscalation,
+        bool interactiveDesktopAvailable)
+    {
+        if (!interactiveDesktopAvailable || !Environment.UserInteractive)
+            return RemoteDesktopConsentDecision.Deny;
+
+        var decision = RemoteDesktopConsentDecision.Deny;
+
+        void ShowPrompt()
+        {
+            decision = ShowRemoteDesktopDialog(operatorDisplayName, operatorId, requestedMode, isEscalation);
+        }
+
+        if (Application.OpenForms.Count > 0)
+        {
+            var form = Application.OpenForms[0];
+            if (form?.InvokeRequired == true) form.Invoke((Action)ShowPrompt);
+            else ShowPrompt();
+        }
+        else
+        {
+            ShowPrompt();
+        }
+
+        return decision;
+    }
+
+    private static RemoteDesktopConsentDecision ShowRemoteDesktopDialog(
+        string operatorDisplayName,
+        string operatorId,
+        RemoteDesktopAccessMode requestedMode,
+        bool isEscalation)
+    {
+        var result = RemoteDesktopConsentDecision.Deny;
+
+        using var dialog = new Form
+        {
+            Text = isEscalation
+                ? "Remote Desktop — Control Permission Escalation"
+                : "Remote Desktop — Permission Required",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen,
+            TopMost = true,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = true,
+            ClientSize = new Size(490, isEscalation ? 235 : 250),
+            BackColor = Color.FromArgb(30, 30, 46),
+            ForeColor = Color.FromArgb(205, 214, 244)
+        };
+
+        var title = new Label
+        {
+            Text = isEscalation
+                ? "Upgrade Active Remote Desktop to Full Control?"
+                : "Remote Desktop Access Request",
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+            ForeColor = requestedMode == RemoteDesktopAccessMode.ViewAndControl
+                ? Color.FromArgb(249, 226, 175)
+                : Color.FromArgb(137, 180, 250),
+            Location = new Point(18, 14),
+            AutoSize = true
+        };
+
+        var modeText = requestedMode == RemoteDesktopAccessMode.ViewAndControl
+            ? "VIEW & CONTROL (View desktop + control mouse & keyboard)"
+            : "VIEW ONLY (Watch desktop only; mouse & keyboard blocked)";
+
+        var body = new Label
+        {
+            Text = isEscalation
+                ? $"Operator: {operatorDisplayName} ({operatorId})\n\n" +
+                  "This operator is currently viewing your desktop (VIEW ONLY) and is requesting\n" +
+                  "permission to control your mouse and keyboard (VIEW & CONTROL).\n\n" +
+                  "Choosing Deny keeps your session in VIEW ONLY mode."
+                : $"Operator: {operatorDisplayName} ({operatorId})\n" +
+                  $"Requested Mode: {modeText}\n\n" +
+                  "A visible Remote Desktop banner will stay on screen while active.\n" +
+                  "You can click 'Stop Remote Desktop' at any time to disconnect immediately.",
+            Font = new Font("Segoe UI", 9.5f),
+            Location = new Point(18, 46),
+            Size = new Size(454, 128)
+        };
+
+        var buttonPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            FlowDirection = FlowDirection.RightToLeft,
+            Height = 52,
+            Padding = new Padding(12, 8, 12, 10),
+            BackColor = Color.FromArgb(24, 24, 37)
+        };
+
+        var denyBtn = new Button
+        {
+            Text = isEscalation ? "Deny (Stay View Only)" : "Deny",
+            AutoSize = true,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(243, 139, 168),
+            ForeColor = Color.FromArgb(30, 30, 46),
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Padding = new Padding(10, 4, 10, 4),
+            Cursor = Cursors.Hand
+        };
+        denyBtn.FlatAppearance.BorderSize = 0;
+        denyBtn.Click += (_, _) =>
+        {
+            result = RemoteDesktopConsentDecision.Deny;
+            dialog.Close();
+        };
+
+        buttonPanel.Controls.Add(denyBtn);
+
+        if (!isEscalation)
+        {
+            var viewOnlyBtn = new Button
+            {
+                Text = "Allow View Only",
+                AutoSize = true,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(137, 180, 250),
+                ForeColor = Color.FromArgb(30, 30, 46),
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Padding = new Padding(10, 4, 10, 4),
+                Cursor = Cursors.Hand
+            };
+            viewOnlyBtn.FlatAppearance.BorderSize = 0;
+            viewOnlyBtn.Click += (_, _) =>
+            {
+                result = RemoteDesktopConsentDecision.AllowViewOnly;
+                dialog.Close();
+            };
+            buttonPanel.Controls.Add(viewOnlyBtn);
+        }
+
+        if (requestedMode == RemoteDesktopAccessMode.ViewAndControl)
+        {
+            var controlBtn = new Button
+            {
+                Text = "Allow View & Control",
+                AutoSize = true,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(166, 227, 161),
+                ForeColor = Color.FromArgb(30, 30, 46),
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Padding = new Padding(10, 4, 10, 4),
+                Cursor = Cursors.Hand
+            };
+            controlBtn.FlatAppearance.BorderSize = 0;
+            controlBtn.Click += (_, _) =>
+            {
+                result = RemoteDesktopConsentDecision.AllowViewAndControl;
+                dialog.Close();
+            };
+            buttonPanel.Controls.Add(controlBtn);
+        }
+
+        dialog.Controls.Add(title);
+        dialog.Controls.Add(body);
+        dialog.Controls.Add(buttonPanel);
+        dialog.CancelButton = denyBtn;
+        dialog.AcceptButton = denyBtn; // Default safe choice = Deny
+        dialog.Shown += (_, _) =>
+        {
+            dialog.Activate();
+            denyBtn.Focus();
+        };
+
+        dialog.ShowDialog();
+        return result;
     }
 
     private static DialogResult ShowDialog()

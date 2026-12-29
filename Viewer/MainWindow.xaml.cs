@@ -22,6 +22,18 @@ public partial class MainWindow : Window
     private DateTime _cameraFpsWindowUtc = DateTime.UtcNow;
     private int _cameraFramesInWindow;
     private bool _cameraUiUpdating;
+
+    // Consent-Based Remote Desktop (VNC) UI state
+    private readonly RemoteAdminTool.Viewer.RemoteDesktop.RemoteDesktopFrameCompositor _rdCompositor = new();
+    private string? _rdSessionId;
+    private RemoteDesktopAccessMode _rdActiveMode = RemoteDesktopAccessMode.None;
+    private int _rdDesktopWidth;
+    private int _rdDesktopHeight;
+    private DateTime _rdLastMouseMoveUtc = DateTime.MinValue;
+    private DateTime _rdFpsWindowUtc = DateTime.UtcNow;
+    private int _rdFramesInWindow;
+    private int _rdDirtyFramesInWindow;
+    private bool _suppressRdMonitorSelection;
     private sealed record CameraFormatOption(CameraFormatData Format)
     {
         public string Label => $"{Format.Width} × {Format.Height} @ {Format.Fps} FPS ({Format.SubType})";
@@ -141,6 +153,11 @@ public partial class MainWindow : Window
         _client.CameraFrameReceived += OnCameraFrameReceived;
         _client.CameraSnapshotReceived += OnCameraSnapshotReceived;
         _client.CameraStatusReceived += OnCameraStatusReceived;
+        _client.RemoteDesktopApprovalReceived += OnRemoteDesktopApprovalReceived;
+        _client.RemoteDesktopDenialReceived += OnRemoteDesktopDenialReceived;
+        _client.RemoteDesktopStopReceived += OnRemoteDesktopStopReceived;
+        _client.RemoteDesktopFrameReceived += OnRemoteDesktopFrameReceived;
+        _client.RemoteDesktopStatusReceived += OnRemoteDesktopStatusReceived;
 
         try
         {
@@ -1115,6 +1132,402 @@ public partial class MainWindow : Window
         });
     }
 
+    // ---- Consent-Based Remote Desktop (VNC) ----
+
+    private async void RdRequestViewOnlyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+        await RequestRemoteDesktopModeAsync(RemoteDesktopAccessMode.ViewOnly, isEscalation: false);
+    }
+
+    private async void RdRequestControlBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+        bool isEscalation = _rdActiveMode == RemoteDesktopAccessMode.ViewOnly && !string.IsNullOrWhiteSpace(_rdSessionId);
+        await RequestRemoteDesktopModeAsync(RemoteDesktopAccessMode.ViewAndControl, isEscalation);
+    }
+
+    private async Task RequestRemoteDesktopModeAsync(RemoteDesktopAccessMode mode, bool isEscalation)
+    {
+        if (_client is null) return;
+
+        int monIdx = RdMonitorSelector.SelectedItem is MonitorComboItem m ? m.Index : 0;
+
+        if (!isEscalation)
+        {
+            if (!string.IsNullOrWhiteSpace(_rdSessionId) && _rdActiveMode != RemoteDesktopAccessMode.None)
+                await _client.StopRemoteDesktopAsync(_rdSessionId, "Switching Remote Desktop session.");
+
+            _rdCompositor.Clear();
+            RdPreviewImage.Source = null;
+            RdPlaceholderOverlay.Visibility = Visibility.Visible;
+            _rdSessionId = Guid.NewGuid().ToString("D");
+            _rdActiveMode = RemoteDesktopAccessMode.None;
+            _rdDesktopWidth = 0;
+            _rdDesktopHeight = 0;
+            UpdateRemoteDesktopModeUi(RemoteDesktopSessionState.PendingApproval, RemoteDesktopAccessMode.None,
+                $"Waiting for local Host user to approve {RemoteDesktopProtocol.FormatAccessMode(mode)}…");
+        }
+        else
+        {
+            RdStateText.Text = "Escalation requested — waiting for local Host user to approve VIEW_AND_CONTROL…";
+        }
+
+        await _client.RequestRemoteDesktopAsync(_rdSessionId!, mode, isEscalation, monIdx);
+    }
+
+    private async void RdDisconnectBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is not null && !string.IsNullOrWhiteSpace(_rdSessionId))
+            await _client.StopRemoteDesktopAsync(_rdSessionId, "Disconnected by Viewer.");
+
+        ResetRemoteDesktopUI("Disconnected cleanly by Viewer.", sendStopToHost: false);
+    }
+
+    private async void RdMonitorSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressRdMonitorSelection) return;
+        if (_client is null || string.IsNullOrWhiteSpace(_rdSessionId) || _rdActiveMode == RemoteDesktopAccessMode.None) return;
+        if (RdMonitorSelector.SelectedItem is not MonitorComboItem item) return;
+
+        await _client.StartRemoteDesktopAsync(_rdSessionId, item.Index, targetFps: 15, quality: 60);
+    }
+
+    private void OnRemoteDesktopApprovalReceived(object? sender, RemoteDesktopApprovalMessage approval)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _rdSessionId = approval.SessionId;
+            _rdActiveMode = approval.GrantedMode;
+            _rdDesktopWidth = approval.DesktopWidth;
+            _rdDesktopHeight = approval.DesktopHeight;
+            _rdFpsWindowUtc = DateTime.UtcNow;
+            _rdFramesInWindow = 0;
+            _rdDirtyFramesInWindow = 0;
+
+            var state = approval.GrantedMode == RemoteDesktopAccessMode.ViewAndControl
+                ? RemoteDesktopSessionState.ActiveViewAndControl
+                : RemoteDesktopSessionState.ActiveViewOnly;
+
+            var msg = approval.GrantedMode == RemoteDesktopAccessMode.ViewAndControl
+                ? $"Approved for VIEW & CONTROL ({approval.DesktopWidth}×{approval.DesktopHeight}) — click viewport to focus keyboard"
+                : $"Approved for VIEW ONLY ({approval.DesktopWidth}×{approval.DesktopHeight}) — mouse & keyboard blocked by Host";
+
+            UpdateRemoteDesktopModeUi(state, approval.GrantedMode, msg);
+        });
+    }
+
+    private void OnRemoteDesktopDenialReceived(object? sender, RemoteDesktopDenialMessage denial)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            // If an escalation was denied while VIEW_ONLY is still active, keep VIEW_ONLY running.
+            if (_rdActiveMode == RemoteDesktopAccessMode.ViewOnly &&
+                string.Equals(_rdSessionId, denial.SessionId, StringComparison.OrdinalIgnoreCase))
+            {
+                RdStateText.Text = denial.Reason;
+                return;
+            }
+
+            _rdSessionId = null;
+            _rdActiveMode = RemoteDesktopAccessMode.None;
+            _rdCompositor.Clear();
+            RdPreviewImage.Source = null;
+            RdPlaceholderOverlay.Visibility = Visibility.Visible;
+            RdPlaceholderTitle.Text = "Remote Desktop Request Denied";
+            RdPlaceholderSubtitle.Text = denial.Reason;
+            UpdateRemoteDesktopModeUi(RemoteDesktopSessionState.Denied, RemoteDesktopAccessMode.None, denial.Reason);
+        });
+    }
+
+    private void OnRemoteDesktopStopReceived(object? sender, RemoteDesktopStopMessage stop)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var reason = string.IsNullOrWhiteSpace(stop.Reason)
+                ? (stop.RevokedByHost ? "Remote Desktop stopped by local user on Host." : "Remote Desktop disconnected.")
+                : stop.Reason;
+
+            _rdSessionId = null;
+            _rdActiveMode = RemoteDesktopAccessMode.None;
+            _rdDesktopWidth = 0;
+            _rdDesktopHeight = 0;
+            _rdCompositor.Clear();
+            RdPreviewImage.Source = null;
+            RdPlaceholderOverlay.Visibility = Visibility.Visible;
+            RdPlaceholderTitle.Text = stop.RevokedByHost ? "Stopped by Host User" : "Remote Desktop Disconnected";
+            RdPlaceholderSubtitle.Text = reason;
+            RdTelemetryText.Text = "";
+            UpdateRemoteDesktopModeUi(
+                stop.RevokedByHost ? RemoteDesktopSessionState.Revoked : RemoteDesktopSessionState.Disconnected,
+                RemoteDesktopAccessMode.None,
+                reason);
+        });
+    }
+
+    private void OnRemoteDesktopStatusReceived(object? sender, RemoteDesktopStatusMessage status)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (status.DesktopWidth > 0 && status.DesktopHeight > 0)
+            {
+                _rdDesktopWidth = status.DesktopWidth;
+                _rdDesktopHeight = status.DesktopHeight;
+            }
+
+            if (status.State is RemoteDesktopSessionState.Revoked or RemoteDesktopSessionState.Disconnected or RemoteDesktopSessionState.Idle)
+            {
+                _rdSessionId = null;
+                _rdActiveMode = RemoteDesktopAccessMode.None;
+                _rdCompositor.Clear();
+                RdPreviewImage.Source = null;
+                RdPlaceholderOverlay.Visibility = Visibility.Visible;
+                RdTelemetryText.Text = "";
+            }
+            else if (status.ActiveMode != RemoteDesktopAccessMode.None)
+            {
+                _rdActiveMode = status.ActiveMode;
+                if (RemoteDesktopProtocol.IsValidSessionId(status.SessionId))
+                    _rdSessionId = status.SessionId;
+            }
+
+            UpdateRemoteDesktopModeUi(status.State, _rdActiveMode, status.Message);
+        });
+    }
+
+    private void OnRemoteDesktopFrameReceived(object? sender, byte[] payload)
+    {
+        if (!RemoteDesktopFrameCodec.TryUnpack(payload, out var frame, out _))
+            return;
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_rdActiveMode == RemoteDesktopAccessMode.None ||
+                string.IsNullOrWhiteSpace(_rdSessionId) ||
+                !Guid.TryParse(_rdSessionId, out var activeGuid) ||
+                frame.SessionId != activeGuid)
+                return;
+
+            try
+            {
+                var surface = _rdCompositor.ApplyFrame(frame);
+                if (!ReferenceEquals(RdPreviewImage.Source, surface))
+                    RdPreviewImage.Source = surface;
+
+                _rdDesktopWidth = frame.DesktopWidth;
+                _rdDesktopHeight = frame.DesktopHeight;
+                RdPlaceholderOverlay.Visibility = Visibility.Collapsed;
+
+                _rdFramesInWindow++;
+                if (frame.IsDirtyRegion) _rdDirtyFramesInWindow++;
+
+                var now = DateTime.UtcNow;
+                if ((now - _rdFpsWindowUtc).TotalSeconds >= 1.0)
+                {
+                    RdTelemetryText.Text = $"{_rdFramesInWindow} FPS ({_rdDirtyFramesInWindow} dirty) · {frame.DesktopWidth}×{frame.DesktopHeight}";
+                    _rdFramesInWindow = 0;
+                    _rdDirtyFramesInWindow = 0;
+                    _rdFpsWindowUtc = now;
+                }
+            }
+            catch (Exception ex)
+            {
+                RdStateText.Text = $"Frame decode warning: {ex.Message}";
+            }
+        }));
+    }
+
+    private void ResetRemoteDesktopUI(string message, bool sendStopToHost)
+    {
+        if (sendStopToHost && _client is not null && !string.IsNullOrWhiteSpace(_rdSessionId))
+            _ = _client.StopRemoteDesktopAsync(_rdSessionId, message);
+
+        _rdSessionId = null;
+        _rdActiveMode = RemoteDesktopAccessMode.None;
+        _rdDesktopWidth = 0;
+        _rdDesktopHeight = 0;
+        _rdCompositor.Clear();
+        RdPreviewImage.Source = null;
+        RdPlaceholderOverlay.Visibility = Visibility.Visible;
+        RdPlaceholderTitle.Text = "Consent-Based Remote Desktop (VNC)";
+        RdPlaceholderSubtitle.Text = "Choose 'Request View Only' or 'Request View & Control' above to request explicit local approval from the Host user.";
+        RdTelemetryText.Text = "";
+        UpdateRemoteDesktopModeUi(RemoteDesktopSessionState.Idle, RemoteDesktopAccessMode.None, message);
+    }
+
+    private void UpdateRemoteDesktopModeUi(RemoteDesktopSessionState state, RemoteDesktopAccessMode mode, string message)
+    {
+        RdStateText.Text = message;
+
+        switch (mode)
+        {
+            case RemoteDesktopAccessMode.ViewAndControl:
+                RdModeBadge.Background = ColorBrush("#a6e3a1");
+                RdModeBadgeText.Foreground = ColorBrush("#1e1e2e");
+                RdModeBadgeText.Text = "🖱 VIEW & CONTROL";
+                RdRequestViewOnlyBtn.IsEnabled = true;
+                RdRequestControlBtn.Content = "Request View & Control";
+                RdRequestControlBtn.IsEnabled = false;
+                RdDisconnectBtn.IsEnabled = true;
+                break;
+
+            case RemoteDesktopAccessMode.ViewOnly:
+                RdModeBadge.Background = ColorBrush("#89b4fa");
+                RdModeBadgeText.Foreground = ColorBrush("#1e1e2e");
+                RdModeBadgeText.Text = "👁 VIEW ONLY";
+                RdRequestViewOnlyBtn.IsEnabled = false;
+                RdRequestControlBtn.Content = "Upgrade to Control";
+                RdRequestControlBtn.IsEnabled = true;
+                RdDisconnectBtn.IsEnabled = true;
+                break;
+
+            default:
+                RdModeBadge.Background = state switch
+                {
+                    RemoteDesktopSessionState.PendingApproval => ColorBrush("#f9e2af"),
+                    RemoteDesktopSessionState.Denied or RemoteDesktopSessionState.Revoked => ColorBrush("#f38ba8"),
+                    _ => ColorBrush("#313244")
+                };
+                RdModeBadgeText.Foreground = state is RemoteDesktopSessionState.PendingApproval
+                    or RemoteDesktopSessionState.Denied
+                    or RemoteDesktopSessionState.Revoked
+                    ? ColorBrush("#1e1e2e")
+                    : ColorBrush("#a6adc8");
+                RdModeBadgeText.Text = state switch
+                {
+                    RemoteDesktopSessionState.PendingApproval => "⏳ AWAITING HOST APPROVAL",
+                    RemoteDesktopSessionState.Denied          => "⛔ DENIED BY HOST",
+                    RemoteDesktopSessionState.Revoked         => "🛑 REVOKED BY HOST",
+                    RemoteDesktopSessionState.Disconnected    => "DISCONNECTED",
+                    _                                         => "IDLE — NO ACCESS"
+                };
+                RdRequestViewOnlyBtn.IsEnabled = state != RemoteDesktopSessionState.PendingApproval;
+                RdRequestControlBtn.Content = "Request View & Control";
+                RdRequestControlBtn.IsEnabled = state != RemoteDesktopSessionState.PendingApproval;
+                RdDisconnectBtn.IsEnabled = state == RemoteDesktopSessionState.PendingApproval;
+                break;
+        }
+    }
+
+    private bool TryGetRemoteDesktopPoint(MouseEventArgs e, out int remoteX, out int remoteY)
+    {
+        var pos = e.GetPosition(RdViewportHost);
+        return RemoteAdminTool.Viewer.RemoteDesktop.RemoteDesktopViewportMapper.TryMapPoint(
+            pos.X, pos.Y,
+            RdViewportHost.ActualWidth, RdViewportHost.ActualHeight,
+            _rdDesktopWidth, _rdDesktopHeight,
+            out remoteX, out remoteY);
+    }
+
+    private void RdViewport_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_client is null || _rdActiveMode != RemoteDesktopAccessMode.ViewAndControl || string.IsNullOrWhiteSpace(_rdSessionId))
+            return;
+        var now = DateTime.UtcNow;
+        if ((now - _rdLastMouseMoveUtc).TotalMilliseconds < 33) return;
+        if (!TryGetRemoteDesktopPoint(e, out int rx, out int ry)) return;
+
+        _rdLastMouseMoveUtc = now;
+        _ = _client.SendRemoteDesktopInputAsync(new RemoteDesktopInputMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            _rdSessionId,
+            RemoteDesktopInputKind.MouseMove,
+            X: rx, Y: ry));
+    }
+
+    private void RdViewport_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_client is null || _rdActiveMode != RemoteDesktopAccessMode.ViewAndControl || string.IsNullOrWhiteSpace(_rdSessionId))
+            return;
+
+        RdViewportHost.Focus();
+        Keyboard.Focus(RdViewportHost);
+        if (!TryGetRemoteDesktopPoint(e, out int rx, out int ry)) return;
+
+        var kind = e.ChangedButton switch
+        {
+            MouseButton.Right  => MouseButtonKind.Right,
+            MouseButton.Middle => MouseButtonKind.Middle,
+            _                  => MouseButtonKind.Left
+        };
+        _ = _client.SendRemoteDesktopInputAsync(new RemoteDesktopInputMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            _rdSessionId,
+            RemoteDesktopInputKind.MouseButton,
+            X: rx, Y: ry,
+            Button: kind,
+            ButtonAction: MouseButtonAction.Down));
+    }
+
+    private void RdViewport_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_client is null || _rdActiveMode != RemoteDesktopAccessMode.ViewAndControl || string.IsNullOrWhiteSpace(_rdSessionId))
+            return;
+        if (!TryGetRemoteDesktopPoint(e, out int rx, out int ry)) return;
+
+        var kind = e.ChangedButton switch
+        {
+            MouseButton.Right  => MouseButtonKind.Right,
+            MouseButton.Middle => MouseButtonKind.Middle,
+            _                  => MouseButtonKind.Left
+        };
+        _ = _client.SendRemoteDesktopInputAsync(new RemoteDesktopInputMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            _rdSessionId,
+            RemoteDesktopInputKind.MouseButton,
+            X: rx, Y: ry,
+            Button: kind,
+            ButtonAction: MouseButtonAction.Up));
+    }
+
+    private void RdViewport_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_client is null || _rdActiveMode != RemoteDesktopAccessMode.ViewAndControl || string.IsNullOrWhiteSpace(_rdSessionId))
+            return;
+
+        _ = _client.SendRemoteDesktopInputAsync(new RemoteDesktopInputMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            _rdSessionId,
+            RemoteDesktopInputKind.MouseWheel,
+            WheelDelta: e.Delta));
+    }
+
+    private void RdViewport_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (_client is null || _rdActiveMode != RemoteDesktopAccessMode.ViewAndControl || string.IsNullOrWhiteSpace(_rdSessionId))
+            return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        int vk = KeyInterop.VirtualKeyFromKey(key);
+        if (vk <= 0 || vk > 0xFE) return;
+
+        e.Handled = true;
+        _ = _client.SendRemoteDesktopInputAsync(new RemoteDesktopInputMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            _rdSessionId,
+            RemoteDesktopInputKind.Key,
+            VirtualKeyCode: vk,
+            KeyAction: KeyAction.Down));
+    }
+
+    private void RdViewport_KeyUp(object sender, KeyEventArgs e)
+    {
+        if (_client is null || _rdActiveMode != RemoteDesktopAccessMode.ViewAndControl || string.IsNullOrWhiteSpace(_rdSessionId))
+            return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        int vk = KeyInterop.VirtualKeyFromKey(key);
+        if (vk <= 0 || vk > 0xFE) return;
+
+        e.Handled = true;
+        _ = _client.SendRemoteDesktopInputAsync(new RemoteDesktopInputMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            _rdSessionId,
+            RemoteDesktopInputKind.Key,
+            VirtualKeyCode: vk,
+            KeyAction: KeyAction.Up));
+    }
+
     // ---- Monitor selector ----
 
     private void OnMonitorListReceived(object? sender, MonitorInfoData[] monitors)
@@ -1125,15 +1538,27 @@ public partial class MainWindow : Window
             try
             {
                 MonitorSelector.Items.Clear();
+                RdMonitorSelector.Items.Clear();
                 foreach (var mon in monitors)
                 {
                     var label = $"{mon.Name} ({mon.Width}x{mon.Height}){(mon.IsPrimary ? " *" : "")}";
                     MonitorSelector.Items.Add(new MonitorComboItem(mon.Index, label));
+                    RdMonitorSelector.Items.Add(new MonitorComboItem(mon.Index, label));
                 }
                 if (MonitorSelector.Items.Count > 0)
                 {
                     MonitorSelector.SelectedIndex = 0;
                     MonitorSelector.Visibility = Visibility.Visible;
+                }
+                if (RdMonitorSelector.Items.Count > 0)
+                {
+                    _suppressRdMonitorSelection = true;
+                    try
+                    {
+                        RdMonitorSelector.SelectedIndex = 0;
+                        RdMonitorSelector.Visibility = Visibility.Visible;
+                    }
+                    finally { _suppressRdMonitorSelection = false; }
                 }
             }
             finally
@@ -1274,6 +1699,10 @@ public partial class MainWindow : Window
         CameraDeviceSelector.Items.Clear();
         CameraFormatSelector.Items.Clear();
         CameraPanel.Visibility = Visibility.Collapsed;
+        ResetRemoteDesktopUI("Remote session disconnected.", sendStopToHost: true);
+        RdMonitorSelector.Items.Clear();
+        RdMonitorSelector.Visibility = Visibility.Collapsed;
+        RemoteDesktopPanel.Visibility = Visibility.Collapsed;
         _activeSessionMachineId = null;
         SetSidebarCollapsed(false);
         _remoteWidth = 0;
@@ -1374,15 +1803,20 @@ public partial class MainWindow : Window
         _ = _client?.RequestCameraListAsync();
         CameraStatusText.Text = "Loading cameras…";
     }
+    private void TabRemoteDesktopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSessionTab(6);
+    }
 
     private void SetSessionTab(int tab)
     {
-        ScreenTab.Visibility    = tab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ConsolePanel.Visibility = tab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        FilesPanel.Visibility   = tab == 2 ? Visibility.Visible : Visibility.Collapsed;
-        DevicePanel.Visibility  = tab == 3 ? Visibility.Visible : Visibility.Collapsed;
-        MonitorPanel.Visibility = tab == 4 ? Visibility.Visible : Visibility.Collapsed;
-        CameraPanel.Visibility = tab == 5 ? Visibility.Visible : Visibility.Collapsed;
+        ScreenTab.Visibility          = tab == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConsolePanel.Visibility       = tab == 1 ? Visibility.Visible : Visibility.Collapsed;
+        FilesPanel.Visibility         = tab == 2 ? Visibility.Visible : Visibility.Collapsed;
+        DevicePanel.Visibility        = tab == 3 ? Visibility.Visible : Visibility.Collapsed;
+        MonitorPanel.Visibility       = tab == 4 ? Visibility.Visible : Visibility.Collapsed;
+        CameraPanel.Visibility        = tab == 5 ? Visibility.Visible : Visibility.Collapsed;
+        RemoteDesktopPanel.Visibility = tab == 6 ? Visibility.Visible : Visibility.Collapsed;
 
         // Camera is stopped immediately when leaving its tab, revoking Host-side permission.
         if (tab != 5)
@@ -1397,7 +1831,7 @@ public partial class MainWindow : Window
         // Stop stats when leaving monitor tab
         if (tab != 4) _ = _client?.SendStatsRequestAsync(false);
 
-        // Stream screen frames only when on the Screen tab (tab == 0) so Terminal and Files have 100% dedicated bandwidth
+        // Stream screen frames only when on the Screen tab (tab == 0) so Terminal, Files, and Remote Desktop have 100% dedicated bandwidth
         if (tab == 0)
         {
             var monIdx = MonitorSelector?.SelectedItem is MonitorComboItem item ? item.Index : 0;
@@ -1409,7 +1843,7 @@ public partial class MainWindow : Window
         }
 
         // Update tab button highlight
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             bool active = i == tab;

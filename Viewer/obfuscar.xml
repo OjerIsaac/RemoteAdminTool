@@ -19,5 +19,6 @@
     <SkipType name="RemoteAdminTool.Viewer.CreateTenantDialog" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <SkipType name="RemoteAdminTool.Viewer.TenantCredentialsDialog" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <SkipType name="RemoteAdminTool.Viewer.MonitorViewModel" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <SkipNamespace name="RemoteAdminTool.Viewer.RemoteDesktop" />
   </Module>
 </Obfuscator>

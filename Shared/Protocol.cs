@@ -83,6 +83,16 @@ public enum MessageType : byte
     CameraSnapshot     = 115,   // Viewer -> Host: grab a single full-resolution still
     CameraSnapshotResponse = 116, // Host -> Viewer: JPEG still (or an error string)
     CameraStatus       = 117,   // Host -> Viewer: device state / error banner
+
+    // ---- Consent-Based Remote Desktop (VNC) ----
+    RemoteDesktopRequest  = 120, // Viewer -> Relay -> Host: request VIEW_ONLY or VIEW_AND_CONTROL (or escalation)
+    RemoteDesktopApproval = 121, // Host -> Relay -> Viewer: explicit local approval bound to SessionId + OperatorId
+    RemoteDesktopDenial   = 122, // Host -> Relay -> Viewer: explicit denial or non-interactive rejection
+    RemoteDesktopStart    = 123, // Viewer -> Relay -> Host: start/configure streaming for an approved session
+    RemoteDesktopStop     = 124, // Either direction: clean disconnect or local Host revocation
+    RemoteDesktopFrame    = 125, // Host -> Relay -> Viewer: binary packed keyframe or dirty-region JPEG frame
+    RemoteDesktopInput    = 126, // Viewer -> Relay -> Host: validated mouse/keyboard event (VIEW_AND_CONTROL only)
+    RemoteDesktopStatus   = 127, // Host -> Relay -> Viewer: authoritative state, active mode, and desktop dimensions
 }
 
 public readonly record struct MouseMoveMessage(int X, int Y);
