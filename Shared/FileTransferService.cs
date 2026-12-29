@@ -4,35 +4,47 @@ using System.Text.Json;
 namespace RemoteAdminTool.Shared;
 
 /// <summary>
-/// Chunked file transfer over an existing message stream.
-/// Sends files in 64KB chunks with progress reporting and SHA256 checksum verification.
-/// Used by both Host and Viewer sides.
+/// Chunked file transfer over an existing multiplexed message stream.
+/// Sends files in 64KB chunks with progress reporting and SHA-256 checksum verification.
+/// Uses push-based <see cref="IncomingFileTransfer"/> receivers so the single WebSocket
+/// receive loop on Host/Viewer never competes with a second ReadFrameAsync loop.
 /// </summary>
 public sealed class FileTransferService
 {
     private const int ChunkSize = 64 * 1024; // 64KB chunks
 
     /// <summary>
-    /// Send a file over the stream in chunks.
+    /// Send a file over the stream in 64KB chunks.
+    /// Pass an explicit <paramref name="transferId"/> and <paramref name="sendRequest"/> = false
+    /// when responding to an already-initiated download request.
     /// </summary>
-    public async Task SendFileAsync(Stream networkStream, string filePath,
-        string? destinationPath, IProgress<double>? progress = null, CancellationToken ct = default)
+    public async Task SendFileAsync(
+        Stream networkStream,
+        string filePath,
+        string? destinationPath,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default,
+        string? transferId = null,
+        bool sendRequest = true)
     {
         var fileInfo = new FileInfo(filePath);
         if (!fileInfo.Exists)
             throw new FileNotFoundException("File not found", filePath);
 
-        var transferId = Guid.NewGuid().ToString("N")[..8];
-        var totalChunks = (int)Math.Ceiling((double)fileInfo.Length / ChunkSize);
+        var id = string.IsNullOrWhiteSpace(transferId)
+            ? Guid.NewGuid().ToString("N")[..8]
+            : transferId;
+        var totalChunks = Math.Max(1, (int)Math.Ceiling((double)fileInfo.Length / ChunkSize));
 
-        // Send transfer request
-        var request = new FileTransferRequestMessage(
-            transferId, fileInfo.Name, fileInfo.Length, destinationPath);
-        await MessageFraming.WriteFrameAsync(networkStream, MessageType.FileTransferRequest,
-            JsonSerializer.SerializeToUtf8Bytes(request), ct);
+        if (sendRequest)
+        {
+            var request = new FileTransferRequestMessage(
+                id, fileInfo.Name, fileInfo.Length, destinationPath);
+            await MessageFraming.WriteFrameAsync(networkStream, MessageType.FileTransferRequest,
+                JsonSerializer.SerializeToUtf8Bytes(request), ct);
+        }
 
-        // Read file and send in chunks
-        using var fileStream = File.OpenRead(filePath);
+        using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var sha256 = SHA256.Create();
         var buffer = new byte[ChunkSize];
         int chunkIndex = 0;
@@ -43,7 +55,7 @@ public sealed class FileTransferService
             sha256.TransformBlock(buffer, 0, bytesRead, null, 0);
 
             var chunkData = bytesRead == ChunkSize ? buffer : buffer[..bytesRead];
-            var chunk = new FileTransferDataMessage(transferId, chunkIndex, totalChunks, chunkData);
+            var chunk = new FileTransferDataMessage(id, chunkIndex, totalChunks, chunkData);
             await MessageFraming.WriteFrameAsync(networkStream, MessageType.FileTransferData,
                 JsonSerializer.SerializeToUtf8Bytes(chunk), ct);
 
@@ -51,26 +63,52 @@ public sealed class FileTransferService
             progress?.Report((double)chunkIndex / totalChunks);
         }
 
+        if (fileInfo.Length == 0)
+            progress?.Report(1.0);
+
         sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
         var checksum = Convert.ToHexString(sha256.Hash!);
 
-        // Send completion
-        var complete = new FileTransferCompleteMessage(transferId, checksum);
+        var complete = new FileTransferCompleteMessage(id, checksum);
         await MessageFraming.WriteFrameAsync(networkStream, MessageType.FileTransferComplete,
             JsonSerializer.SerializeToUtf8Bytes(complete), ct);
     }
 
-    /// <summary>
-    /// Receive a file transfer. Call this when you get a FileTransferRequest message.
-    /// Returns the path where the file was saved.
-    /// </summary>
-    public async Task<string> ReceiveFileAsync(Stream networkStream, FileTransferRequestMessage request,
-        string saveDirectory, IProgress<double>? progress = null, CancellationToken ct = default)
+    public static string SanitizeFileName(string fileName)
     {
-        Directory.CreateDirectory(saveDirectory);
-        var savePath = Path.Combine(saveDirectory, SanitizeFileName(request.FileName));
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = string.Concat(fileName.Select(c => invalid.Contains(c) ? '_' : c));
+        return string.IsNullOrWhiteSpace(cleaned) ? "downloaded_file" : cleaned;
+    }
+}
 
-        // Avoid overwriting - append number if file exists
+/// <summary>
+/// Push-based receiver for one incoming chunked file transfer.
+/// Fed directly from the single WebSocket receive loop (no competing ReadFrameAsync calls).
+/// </summary>
+public sealed class IncomingFileTransfer : IDisposable
+{
+    private readonly object _sync = new();
+    private readonly FileStream _fileStream;
+    private readonly SHA256 _sha256;
+    private readonly IProgress<double>? _progress;
+    private readonly TaskCompletionSource<string> _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _finished;
+    private bool _disposed;
+
+    public string TransferId { get; }
+    public string SavePath { get; }
+    public Task<string> CompletionTask => _tcs.Task;
+
+    public IncomingFileTransfer(string transferId, string fileName, string saveDirectory, IProgress<double>? progress = null)
+    {
+        TransferId = transferId;
+        _progress = progress;
+
+        Directory.CreateDirectory(saveDirectory);
+        var savePath = Path.Combine(saveDirectory, FileTransferService.SanitizeFileName(fileName));
+
+        // Avoid overwriting existing files
         var baseName = Path.GetFileNameWithoutExtension(savePath);
         var extension = Path.GetExtension(savePath);
         int counter = 1;
@@ -80,50 +118,99 @@ public sealed class FileTransferService
             counter++;
         }
 
-        using var fileStream = File.Create(savePath);
-        using var sha256 = SHA256.Create();
-
-        while (!ct.IsCancellationRequested)
-        {
-            var (type, payload) = await MessageFraming.ReadFrameAsync(networkStream, ct);
-
-            if (type == MessageType.FileTransferData)
-            {
-                var chunk = JsonSerializer.Deserialize<FileTransferDataMessage>(payload);
-                if (chunk.TransferId != request.TransferId) continue;
-
-                sha256.TransformBlock(chunk.Data, 0, chunk.Data.Length, null, 0);
-                await fileStream.WriteAsync(chunk.Data, ct);
-
-                progress?.Report((double)(chunk.ChunkIndex + 1) / chunk.TotalChunks);
-            }
-            else if (type == MessageType.FileTransferComplete)
-            {
-                var complete = JsonSerializer.Deserialize<FileTransferCompleteMessage>(payload);
-                sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                var localChecksum = Convert.ToHexString(sha256.Hash!);
-
-                if (localChecksum != complete.Checksum)
-                {
-                    Console.Error.WriteLine($"[FileTransfer] Checksum mismatch! Expected {complete.Checksum}, got {localChecksum}");
-                }
-
-                break;
-            }
-            else if (type == MessageType.FileTransferCancel)
-            {
-                fileStream.Close();
-                File.Delete(savePath);
-                throw new OperationCanceledException("File transfer cancelled by remote side.");
-            }
-        }
-
-        return savePath;
+        SavePath = savePath;
+        _fileStream = File.Create(savePath);
+        _sha256 = SHA256.Create();
     }
 
-    private static string SanitizeFileName(string fileName)
+    public void OnChunk(FileTransferDataMessage chunk)
     {
-        var invalid = Path.GetInvalidFileNameChars();
-        return string.Concat(fileName.Select(c => invalid.Contains(c) ? '_' : c));
+        lock (_sync)
+        {
+            if (_finished || _disposed) return;
+            try
+            {
+                if (chunk.Data is { Length: > 0 })
+                {
+                    _sha256.TransformBlock(chunk.Data, 0, chunk.Data.Length, null, 0);
+                    _fileStream.Write(chunk.Data, 0, chunk.Data.Length);
+                }
+
+                if (chunk.TotalChunks > 0)
+                    _progress?.Report(Math.Min(1.0, (double)(chunk.ChunkIndex + 1) / chunk.TotalChunks));
+            }
+            catch (Exception ex)
+            {
+                FailAndCleanupLocked(ex);
+            }
+        }
+    }
+
+    public void OnComplete(FileTransferCompleteMessage complete)
+    {
+        lock (_sync)
+        {
+            if (_finished || _disposed) return;
+            try
+            {
+                _fileStream.Flush();
+                _fileStream.Dispose();
+
+                _sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                var localChecksum = Convert.ToHexString(_sha256.Hash!);
+                _sha256.Dispose();
+
+                _finished = true;
+                _disposed = true;
+
+                if (!string.IsNullOrEmpty(complete.Checksum) &&
+                    !string.Equals(localChecksum, complete.Checksum, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(SavePath); } catch { }
+                    _tcs.TrySetException(new IOException($"Checksum mismatch (expected {complete.Checksum}, got {localChecksum})."));
+                    return;
+                }
+
+                _progress?.Report(1.0);
+                _tcs.TrySetResult(SavePath);
+            }
+            catch (Exception ex)
+            {
+                FailAndCleanupLocked(ex);
+            }
+        }
+    }
+
+    public void OnCancel(string? reason)
+    {
+        lock (_sync)
+        {
+            if (_finished || _disposed) return;
+            FailAndCleanupLocked(new IOException(string.IsNullOrWhiteSpace(reason)
+                ? "File transfer cancelled by remote side."
+                : reason));
+        }
+    }
+
+    private void FailAndCleanupLocked(Exception ex)
+    {
+        _finished = true;
+        if (!_disposed)
+        {
+            _disposed = true;
+            try { _fileStream.Dispose(); } catch { }
+            try { _sha256.Dispose(); } catch { }
+            try { if (File.Exists(SavePath)) File.Delete(SavePath); } catch { }
+        }
+        _tcs.TrySetException(ex);
+    }
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (!_finished)
+                FailAndCleanupLocked(new OperationCanceledException("File transfer aborted."));
+        }
     }
 }

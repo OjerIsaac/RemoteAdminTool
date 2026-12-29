@@ -17,6 +17,7 @@ public sealed class ViewerClient : IAsyncDisposable
     private ClientWebSocket? _ws;
     private WebSocketStreamAdapter? _stream;
     private CancellationTokenSource? _cts;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IncomingFileTransfer> _activeDownloads = new(StringComparer.Ordinal);
 
     public bool IsSuperAdmin { get; private set; }
 
@@ -283,6 +284,24 @@ public sealed class ViewerClient : IAsyncDisposable
                         FileTransferRequestReceived?.Invoke(this, ftReq);
                         break;
 
+                    case MessageType.FileTransferData:
+                        var ftData = JsonSerializer.Deserialize<FileTransferDataMessage>(payload);
+                        if (_activeDownloads.TryGetValue(ftData.TransferId, out var dlChunk))
+                            dlChunk.OnChunk(ftData);
+                        break;
+
+                    case MessageType.FileTransferComplete:
+                        var ftComp = JsonSerializer.Deserialize<FileTransferCompleteMessage>(payload);
+                        if (_activeDownloads.TryRemove(ftComp.TransferId, out var dlDone))
+                            dlDone.OnComplete(ftComp);
+                        break;
+
+                    case MessageType.FileTransferCancel:
+                        var ftCancel = JsonSerializer.Deserialize<FileTransferCancelMessage>(payload);
+                        if (_activeDownloads.TryRemove(ftCancel.TransferId, out var dlCancel))
+                            dlCancel.OnCancel(ftCancel.Reason);
+                        break;
+
                     // ---- Camera ----
                     case MessageType.CameraListResponse:
                         var camList = JsonSerializer.Deserialize<CameraListResponseMessage>(payload);
@@ -522,14 +541,27 @@ public sealed class ViewerClient : IAsyncDisposable
     public async Task<string> DownloadFileFromHostAsync(string remotePath, string localSaveDir, IProgress<double>? progress = null, CancellationToken ct = default)
     {
         if (_stream is null) throw new InvalidOperationException("Not connected.");
-        // Send a transfer request - host will respond with FileTransferData chunks
-        var req = new FileTransferRequestMessage(
-            Guid.NewGuid().ToString("N")[..8], Path.GetFileName(remotePath), 0, remotePath);
-        await MessageFraming.WriteFrameAsync(_stream, MessageType.FileTransferRequest,
-            JsonSerializer.SerializeToUtf8Bytes(req));
-        // Receive
-        var svc = new FileTransferService();
-        return await svc.ReceiveFileAsync(_stream, req, localSaveDir, progress, ct);
+
+        var transferId = Guid.NewGuid().ToString("N")[..8];
+        var fileName = Path.GetFileName(remotePath);
+        var incoming = new IncomingFileTransfer(transferId, fileName, localSaveDir, progress);
+        _activeDownloads[transferId] = incoming;
+
+        try
+        {
+            var req = new FileTransferRequestMessage(transferId, fileName, 0, remotePath);
+            await MessageFraming.WriteFrameAsync(_stream, MessageType.FileTransferRequest,
+                JsonSerializer.SerializeToUtf8Bytes(req), ct);
+
+            using var reg = ct.Register(() => incoming.OnCancel("Download cancelled."));
+            return await incoming.CompletionTask;
+        }
+        catch
+        {
+            _activeDownloads.TryRemove(transferId, out _);
+            incoming.Dispose();
+            throw;
+        }
     }
 
     // ---- File transfer (legacy) ----
@@ -538,6 +570,11 @@ public sealed class ViewerClient : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        foreach (var kv in _activeDownloads.ToArray())
+        {
+            if (_activeDownloads.TryRemove(kv.Key, out var dl))
+                dl.Dispose();
+        }
         _cts?.Cancel();
         if (_stream is not null)
         {

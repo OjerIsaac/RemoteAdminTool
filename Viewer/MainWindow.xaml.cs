@@ -2438,6 +2438,12 @@ public partial class MainWindow : Window
     private async void UploadToHostBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client is null) return;
+        if (string.IsNullOrWhiteSpace(_currentRemotePath) || _currentRemotePath == "\\")
+        {
+            MessageBox.Show("Open a drive or folder first (e.g., C:\\, Desktop, or Temp) before uploading a file.",
+                "Select Destination Folder", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var dialog = new OpenFileDialog { Title = "Select file to upload to host", Multiselect = false };
         if (dialog.ShowDialog() != true) return;
 

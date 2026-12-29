@@ -63,8 +63,9 @@ public sealed class HostAgent
     // Stats polling
     private CancellationTokenSource? _statsCts;
 
-    // File transfer service
+    // File transfer service + active push-based incoming uploads
     private readonly FileTransferService _fileTransfer = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IncomingFileTransfer> _incomingUploads = new(StringComparer.Ordinal);
 
     public event EventHandler<bool>? SessionStateChanged;
     public event EventHandler<string>? ConnectionStateChanged;
@@ -362,11 +363,12 @@ public sealed class HostAgent
         var finished = await Task.WhenAny(sendTask, receiveTask);
         cts.Cancel();
 
-        // Clean up shell, stats, consent-based Remote Desktop, and active Tunnels when session ends
+        // Clean up shell, stats, consent-based Remote Desktop, active Tunnels, and any in-flight uploads when session ends
         StopShell();
         StopStats();
         StopRemoteDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         StopAllTunnelsLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
+        CleanupIncomingUploads();
 
         try { await Task.WhenAll(sendTask, receiveTask); }
         catch { /* expected once cancelled */ }
@@ -568,14 +570,33 @@ public sealed class HostAgent
         try
         {
             if (Directory.Exists(path))
+            {
+                // Clear read-only attributes inside directory so deletion succeeds cleanly
+                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
+                }
                 Directory.Delete(path, recursive: true);
+            }
             else if (File.Exists(path))
+            {
+                try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
                 File.Delete(path);
+            }
             Console.WriteLine($"[FileDelete] Deleted: {path}");
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[FileDelete] Failed: {ex.Message}");
+        }
+    }
+
+    private void CleanupIncomingUploads()
+    {
+        foreach (var kv in _incomingUploads.ToArray())
+        {
+            if (_incomingUploads.TryRemove(kv.Key, out var transfer))
+                transfer.Dispose();
         }
     }
 
@@ -768,29 +789,71 @@ public sealed class HostAgent
 
                 case MessageType.FileTransferRequest:
                     var ftReq = JsonSerializer.Deserialize<FileTransferRequestMessage>(payload);
-                    _ = Task.Run(async () =>
+                    // If FileSize == 0 and DestinationPath points to an existing file on Host, Viewer is DOWNLOADING it.
+                    if (ftReq.FileSize == 0 && !string.IsNullOrEmpty(ftReq.DestinationPath) && File.Exists(ftReq.DestinationPath))
                     {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                Console.WriteLine($"[FileTransfer] Sending file to viewer: {ftReq.DestinationPath} (id={ftReq.TransferId})");
+                                await _fileTransfer.SendFileAsync(_stream!, ftReq.DestinationPath, null,
+                                    progress: null, ct: ct, transferId: ftReq.TransferId, sendRequest: false);
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"[FileTransfer] Send error: {ex.Message}");
+                                try
+                                {
+                                    var cancel = new FileTransferCancelMessage(ftReq.TransferId, ex.Message);
+                                    await MessageFraming.WriteFrameAsync(_stream!, MessageType.FileTransferCancel,
+                                        JsonSerializer.SerializeToUtf8Bytes(cancel), CancellationToken.None);
+                                }
+                                catch { }
+                            }
+                        }, ct);
+                    }
+                    else
+                    {
+                        // Viewer is UPLOADING a file TO Host — register push receiver (no competing ReadFrameAsync!)
                         try
                         {
-                            // If DestinationPath exists as a file on THIS machine, viewer wants to DOWNLOAD it
-                            if (!string.IsNullOrEmpty(ftReq.DestinationPath) && File.Exists(ftReq.DestinationPath))
-                            {
-                                Console.WriteLine($"[FileTransfer] Sending file to viewer: {ftReq.DestinationPath}");
-                                await _fileTransfer.SendFileAsync(_stream!, ftReq.DestinationPath, null, ct: ct);
-                            }
-                            else
-                            {
-                                // Viewer is uploading a file TO the host
-                                var saveDir = ftReq.DestinationPath ?? Path.GetTempPath();
-                                await _fileTransfer.ReceiveFileAsync(_stream!, ftReq, saveDir, ct: ct);
-                                Console.WriteLine($"[FileTransfer] Received file: {ftReq.FileName}");
-                            }
+                            var saveDir = string.IsNullOrWhiteSpace(ftReq.DestinationPath) || ftReq.DestinationPath == "\\"
+                                ? Path.GetTempPath()
+                                : ftReq.DestinationPath;
+                            var incoming = new IncomingFileTransfer(ftReq.TransferId, ftReq.FileName, saveDir);
+                            _incomingUploads[ftReq.TransferId] = incoming;
+                            Console.WriteLine($"[FileTransfer] Receiving upload '{ftReq.FileName}' -> {incoming.SavePath} (id={ftReq.TransferId})");
                         }
                         catch (Exception ex)
                         {
-                            Console.WriteLine($"[FileTransfer] Error: {ex.Message}");
+                            Console.WriteLine($"[FileTransfer] Upload init error: {ex.Message}");
+                            var cancel = new FileTransferCancelMessage(ftReq.TransferId, ex.Message);
+                            await MessageFraming.WriteFrameAsync(_stream!, MessageType.FileTransferCancel,
+                                JsonSerializer.SerializeToUtf8Bytes(cancel), ct);
                         }
-                    }, ct);
+                    }
+                    break;
+
+                case MessageType.FileTransferData:
+                    var ftChunk = JsonSerializer.Deserialize<FileTransferDataMessage>(payload);
+                    if (_incomingUploads.TryGetValue(ftChunk.TransferId, out var activeUpload))
+                        activeUpload.OnChunk(ftChunk);
+                    break;
+
+                case MessageType.FileTransferComplete:
+                    var ftDone = JsonSerializer.Deserialize<FileTransferCompleteMessage>(payload);
+                    if (_incomingUploads.TryRemove(ftDone.TransferId, out var finishedUpload))
+                    {
+                        finishedUpload.OnComplete(ftDone);
+                        Console.WriteLine($"[FileTransfer] Upload completed: {finishedUpload.SavePath}");
+                    }
+                    break;
+
+                case MessageType.FileTransferCancel:
+                    var ftCancel = JsonSerializer.Deserialize<FileTransferCancelMessage>(payload);
+                    if (_incomingUploads.TryRemove(ftCancel.TransferId, out var cancelledUpload))
+                        cancelledUpload.OnCancel(ftCancel.Reason);
                     break;
 
                 case MessageType.CameraListRequest:
