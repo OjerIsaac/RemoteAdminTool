@@ -34,6 +34,10 @@ public partial class MainWindow : Window
     private int _rdFramesInWindow;
     private int _rdDirtyFramesInWindow;
     private bool _suppressRdMonitorSelection;
+
+    // Consented TCP Tunnels state
+    private readonly RemoteAdminTool.Viewer.Tunnels.ViewerTunnelService _tunnelService = new();
+    public ObservableCollection<TunnelItemViewModel> ActiveTunnels { get; } = new();
     private sealed record CameraFormatOption(CameraFormatData Format)
     {
         public string Label => $"{Format.Width} × {Format.Height} @ {Format.Fps} FPS ({Format.SubType})";
@@ -84,6 +88,7 @@ public partial class MainWindow : Window
         NodeList.ItemsSource    = PagedNodes;
         TenantList.ItemsSource  = PagedTenants;
         RemoteFileList.ItemsSource = RemoteFiles;
+        ActiveTunnelsList.ItemsSource = ActiveTunnels;
         MonitorPanel.DataContext = _monitorViewModel;
 
         RelayUrlBox.Text = ViewerConstants.RelayUrl;
@@ -158,6 +163,17 @@ public partial class MainWindow : Window
         _client.RemoteDesktopStopReceived += OnRemoteDesktopStopReceived;
         _client.RemoteDesktopFrameReceived += OnRemoteDesktopFrameReceived;
         _client.RemoteDesktopStatusReceived += OnRemoteDesktopStatusReceived;
+        _client.TunnelApprovalReceived += OnTunnelApprovalReceived;
+        _client.TunnelDenialReceived += OnTunnelDenialReceived;
+        _client.TunnelStopReceived += OnTunnelStopReceived;
+        _client.TunnelConnAckReceived += OnTunnelConnAckReceived;
+        _client.TunnelConnDataReceived += OnTunnelConnDataReceived;
+        _client.TunnelConnCloseReceived += OnTunnelConnCloseReceived;
+
+        _tunnelService.ConfigureTransport(
+            sendOpen: msg => _client is not null ? _client.SendTunnelConnOpenAsync(msg) : Task.CompletedTask,
+            sendData: data => _client is not null ? _client.SendTunnelConnDataAsync(data) : Task.CompletedTask,
+            sendClose: msg => _client is not null ? _client.SendTunnelConnCloseAsync(msg) : Task.CompletedTask);
 
         try
         {
@@ -1528,6 +1544,203 @@ public partial class MainWindow : Window
             KeyAction: KeyAction.Up));
     }
 
+    // ---- Consented TCP Tunnels (Web / Intranet / Multi-Session RDP) ----
+
+    private void TunnelPresetLocalWeb_Click(object sender, RoutedEventArgs e)
+    {
+        TunnelTargetHostBox.Text = "127.0.0.1";
+        TunnelTargetPortBox.Text = "8080";
+        TunnelLocalPortBox.Text  = "18080";
+        TunnelLabelBox.Text      = "Local Web App";
+    }
+
+    private void TunnelPresetRouter_Click(object sender, RoutedEventArgs e)
+    {
+        TunnelTargetHostBox.Text = "192.168.1.1";
+        TunnelTargetPortBox.Text = "80";
+        TunnelLocalPortBox.Text  = "18081";
+        TunnelLabelBox.Text      = "LAN / Router Portal";
+    }
+
+    private void TunnelPresetRdp_Click(object sender, RoutedEventArgs e)
+    {
+        TunnelTargetHostBox.Text = "127.0.0.1";
+        TunnelTargetPortBox.Text = "3389";
+        TunnelLocalPortBox.Text  = "13389";
+        TunnelLabelBox.Text      = "Multi-Session RDP / VM";
+    }
+
+    private async void RequestTunnelBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+
+        var targetHost = TunnelTargetHostBox.Text.Trim();
+        var label      = TunnelLabelBox.Text.Trim();
+
+        if (!int.TryParse(TunnelTargetPortBox.Text.Trim(), out int targetPort) || targetPort < 1 || targetPort > 65535)
+        {
+            TunnelStatusText.Text = "Target Port must be between 1 and 65535.";
+            return;
+        }
+        if (!int.TryParse(TunnelLocalPortBox.Text.Trim(), out int localPort) || localPort < 1024 || localPort > 65535)
+        {
+            TunnelStatusText.Text = "Local Port must be between 1024 and 65535.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(targetHost))
+        {
+            TunnelStatusText.Text = "Enter a Target Host (e.g. 127.0.0.1 or 192.168.1.1).";
+            return;
+        }
+        if (ActiveTunnels.Any(t => t.LocalPort == localPort))
+        {
+            TunnelStatusText.Text = $"Local port {localPort} is already in use by another tunnel.";
+            return;
+        }
+
+        var tunnelId = Guid.NewGuid().ToString("D");
+        var vm = new TunnelItemViewModel(tunnelId, label, targetHost, targetPort, localPort)
+        {
+            StatusLabel = "⏳ Waiting for explicit local approval on Host…",
+            StatusColor = "#f9e2af",
+            IsActive = false
+        };
+        ActiveTunnels.Insert(0, vm);
+        UpdateTunnelsPlaceholder();
+        TunnelStatusText.Text = $"Requested tunnel to {targetHost}:{targetPort} — awaiting approval on Host…";
+
+        await _client.RequestTunnelAsync(tunnelId, targetHost, targetPort, localPort, label);
+    }
+
+    private void OnTunnelApprovalReceived(object? sender, TunnelApprovalMessage app)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var vm = ActiveTunnels.FirstOrDefault(t => string.Equals(t.TunnelId, app.TunnelId, StringComparison.OrdinalIgnoreCase));
+            if (vm is null)
+            {
+                vm = new TunnelItemViewModel(app.TunnelId, "", app.TargetHost, app.TargetPort, app.LocalPort);
+                ActiveTunnels.Insert(0, vm);
+            }
+
+            string? bindErr = null;
+            if (Guid.TryParse(app.TunnelId, out var tid) &&
+                _tunnelService.StartLocalListener(tid, app.LocalPort, out bindErr))
+            {
+                vm.IsActive = true;
+                vm.StatusLabel = $"● ACTIVE — Ready at 127.0.0.1:{app.LocalPort}";
+                vm.StatusColor = "#a6e3a1";
+                TunnelStatusText.Text = $"Tunnel approved! Listening on 127.0.0.1:{app.LocalPort} → {app.TargetHost}:{app.TargetPort}";
+            }
+            else
+            {
+                vm.IsActive = false;
+                vm.StatusLabel = $"Failed: {bindErr ?? "Could not bind local port"}";
+                vm.StatusColor = "#f38ba8";
+                TunnelStatusText.Text = vm.StatusLabel;
+                _ = _client?.StopTunnelAsync(app.TunnelId, "Viewer failed to bind local port.");
+            }
+            UpdateTunnelsPlaceholder();
+        });
+    }
+
+    private void OnTunnelDenialReceived(object? sender, TunnelDenialMessage denial)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var vm = ActiveTunnels.FirstOrDefault(t => string.Equals(t.TunnelId, denial.TunnelId, StringComparison.OrdinalIgnoreCase));
+            if (vm is not null) ActiveTunnels.Remove(vm);
+            UpdateTunnelsPlaceholder();
+            TunnelStatusText.Text = $"Tunnel denied ({denial.TargetHost}:{denial.TargetPort}): {denial.Reason}";
+        });
+    }
+
+    private void OnTunnelStopReceived(object? sender, TunnelStopMessage stop)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (Guid.TryParse(stop.TunnelId, out var tid) && tid != Guid.Empty)
+            {
+                _tunnelService.StopTunnel(tid);
+                var vm = ActiveTunnels.FirstOrDefault(t => string.Equals(t.TunnelId, stop.TunnelId, StringComparison.OrdinalIgnoreCase));
+                if (vm is not null) ActiveTunnels.Remove(vm);
+            }
+            else
+            {
+                _tunnelService.StopAll();
+                ActiveTunnels.Clear();
+            }
+            UpdateTunnelsPlaceholder();
+            TunnelStatusText.Text = string.IsNullOrWhiteSpace(stop.Reason)
+                ? (stop.RevokedByHost ? "Active tunnels were stopped by the local Host user." : "Tunnels stopped.")
+                : stop.Reason;
+        });
+    }
+
+    private void OnTunnelConnAckReceived(object? sender, TunnelConnAckMessage ack) =>
+        _tunnelService.HandleConnAck(ack);
+
+    private void OnTunnelConnDataReceived(object? sender, byte[] payload) =>
+        _tunnelService.HandleConnData(payload);
+
+    private void OnTunnelConnCloseReceived(object? sender, TunnelConnCloseMessage close) =>
+        _tunnelService.HandleConnClose(close);
+
+    private void TunnelOpenBrowser_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not TunnelItemViewModel vm || !vm.IsActive) return;
+        try
+        {
+            var scheme = vm.TargetPort == 443 ? "https" : "http";
+            Process.Start(new ProcessStartInfo($"{scheme}://127.0.0.1:{vm.LocalPort}") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            TunnelStatusText.Text = $"Could not open browser: {ex.Message}";
+        }
+    }
+
+    private void TunnelLaunchRdp_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not TunnelItemViewModel vm || !vm.IsActive) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("mstsc.exe", $"/v:127.0.0.1:{vm.LocalPort}") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            TunnelStatusText.Text = $"Could not launch mstsc.exe: {ex.Message}";
+        }
+    }
+
+    private async void TunnelStopItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not TunnelItemViewModel vm) return;
+        if (Guid.TryParse(vm.TunnelId, out var tid))
+            _tunnelService.StopTunnel(tid);
+        ActiveTunnels.Remove(vm);
+        UpdateTunnelsPlaceholder();
+        TunnelStatusText.Text = $"Stopped tunnel {vm.EndpointSummary}.";
+        if (_client is not null)
+            await _client.StopTunnelAsync(vm.TunnelId, "Stopped by Viewer.");
+    }
+
+    private void ResetTunnelsUI(bool sendStopToHost)
+    {
+        if (sendStopToHost && _client is not null && ActiveTunnels.Count > 0)
+            _ = _client.StopTunnelAsync("", "Remote session ended.");
+
+        _tunnelService.StopAll();
+        ActiveTunnels.Clear();
+        UpdateTunnelsPlaceholder();
+    }
+
+    private void UpdateTunnelsPlaceholder()
+    {
+        if (NoTunnelsPlaceholder is not null)
+            NoTunnelsPlaceholder.Visibility = ActiveTunnels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     // ---- Monitor selector ----
 
     private void OnMonitorListReceived(object? sender, MonitorInfoData[] monitors)
@@ -1700,9 +1913,11 @@ public partial class MainWindow : Window
         CameraFormatSelector.Items.Clear();
         CameraPanel.Visibility = Visibility.Collapsed;
         ResetRemoteDesktopUI("Remote session disconnected.", sendStopToHost: true);
+        ResetTunnelsUI(sendStopToHost: true);
         RdMonitorSelector.Items.Clear();
         RdMonitorSelector.Visibility = Visibility.Collapsed;
         RemoteDesktopPanel.Visibility = Visibility.Collapsed;
+        TunnelsPanel.Visibility = Visibility.Collapsed;
         _activeSessionMachineId = null;
         SetSidebarCollapsed(false);
         _remoteWidth = 0;
@@ -1807,6 +2022,10 @@ public partial class MainWindow : Window
     {
         SetSessionTab(6);
     }
+    private void TabTunnelsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSessionTab(7);
+    }
 
     private void SetSessionTab(int tab)
     {
@@ -1817,6 +2036,7 @@ public partial class MainWindow : Window
         MonitorPanel.Visibility       = tab == 4 ? Visibility.Visible : Visibility.Collapsed;
         CameraPanel.Visibility        = tab == 5 ? Visibility.Visible : Visibility.Collapsed;
         RemoteDesktopPanel.Visibility = tab == 6 ? Visibility.Visible : Visibility.Collapsed;
+        TunnelsPanel.Visibility       = tab == 7 ? Visibility.Visible : Visibility.Collapsed;
 
         // Camera is stopped immediately when leaving its tab, revoking Host-side permission.
         if (tab != 5)
@@ -1831,7 +2051,7 @@ public partial class MainWindow : Window
         // Stop stats when leaving monitor tab
         if (tab != 4) _ = _client?.SendStatsRequestAsync(false);
 
-        // Stream screen frames only when on the Screen tab (tab == 0) so Terminal, Files, and Remote Desktop have 100% dedicated bandwidth
+        // Stream screen frames only when on the Screen tab (tab == 0) so Terminal, Files, Remote Desktop, and Tunnels have 100% dedicated bandwidth
         if (tab == 0)
         {
             var monIdx = MonitorSelector?.SelectedItem is MonitorComboItem item ? item.Index : 0;
@@ -1843,7 +2063,7 @@ public partial class MainWindow : Window
         }
 
         // Update tab button highlight
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             bool active = i == tab;
@@ -2613,6 +2833,57 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
         OnPropertyChanged(nameof(StatusTooltip));
         OnPropertyChanged(nameof(CardOpacity));
         OnPropertyChanged(nameof(LastSeenText));
+    }
+
+    private void OnPropertyChanged(string name) =>
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}
+
+public sealed class TunnelItemViewModel : System.ComponentModel.INotifyPropertyChanged
+{
+    private string _statusLabel = "Pending";
+    private string _statusColor = "#f9e2af";
+    private bool _isActive;
+
+    public string TunnelId   { get; }
+    public string Label      { get; }
+    public string TargetHost { get; }
+    public int    TargetPort { get; }
+    public int    LocalPort  { get; }
+
+    public string DisplayTitle =>
+        string.IsNullOrWhiteSpace(Label) ? $"{TargetHost}:{TargetPort}" : Label;
+
+    public string EndpointSummary =>
+        $"127.0.0.1:{LocalPort}  →  {TargetHost}:{TargetPort}";
+
+    public string StatusLabel
+    {
+        get => _statusLabel;
+        set { if (_statusLabel == value) return; _statusLabel = value; OnPropertyChanged(nameof(StatusLabel)); }
+    }
+
+    public string StatusColor
+    {
+        get => _statusColor;
+        set { if (_statusColor == value) return; _statusColor = value; OnPropertyChanged(nameof(StatusColor)); }
+    }
+
+    public bool IsActive
+    {
+        get => _isActive;
+        set { if (_isActive == value) return; _isActive = value; OnPropertyChanged(nameof(IsActive)); }
+    }
+
+    public TunnelItemViewModel(string tunnelId, string label, string targetHost, int targetPort, int localPort)
+    {
+        TunnelId   = tunnelId;
+        Label      = label;
+        TargetHost = targetHost;
+        TargetPort = targetPort;
+        LocalPort  = localPort;
     }
 
     private void OnPropertyChanged(string name) =>

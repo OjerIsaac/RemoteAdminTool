@@ -43,6 +43,10 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController _remoteDesktopInput;
     private readonly SemaphoreSlim _remoteDesktopRequestGate = new(1, 1);
 
+    // Consented TCP Tunnels (local web portals / Multi-Session RDP / VM access)
+    private readonly RemoteAdminTool.Host.Tunnels.HostTunnelService _tunnels = new();
+    private readonly SemaphoreSlim _tunnelRequestGate = new(1, 1);
+
     private bool _silentMode; // runtime toggle - only effective when _allowRemoteSilentMode is true
     private volatile bool _inActiveSession;
     private volatile bool _streamScreenFrames = true;
@@ -66,6 +70,7 @@ public sealed class HostAgent
     public event EventHandler<string>? ConnectionStateChanged;
     public event EventHandler<bool>? CameraStateChanged;
     public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName, string? SharedWindowTitle)>? RemoteDesktopStateChanged;
+    public event EventHandler<int>? TunnelsStateChanged;
 
     private sealed class WinFormsRemoteDesktopConsentPrompter : RemoteAdminTool.Host.RemoteDesktop.IRemoteDesktopConsentPrompter
     {
@@ -357,10 +362,11 @@ public sealed class HostAgent
         var finished = await Task.WhenAny(sendTask, receiveTask);
         cts.Cancel();
 
-        // Clean up shell, stats, and consent-based Remote Desktop when session ends
+        // Clean up shell, stats, consent-based Remote Desktop, and active Tunnels when session ends
         StopShell();
         StopStats();
         StopRemoteDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
+        StopAllTunnelsLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
 
         try { await Task.WhenAll(sendTask, receiveTask); }
         catch { /* expected once cancelled */ }
@@ -821,6 +827,26 @@ public sealed class HostAgent
 
                 case MessageType.RemoteDesktopInput:
                     HandleRemoteDesktopInput(payload);
+                    break;
+
+                case MessageType.TunnelRequest:
+                    _ = Task.Run(() => HandleTunnelRequestAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.TunnelStop:
+                    HandleTunnelStopFromViewer(payload);
+                    break;
+
+                case MessageType.TunnelConnOpen:
+                    _ = Task.Run(() => HandleTunnelConnOpenAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.TunnelConnData:
+                    HandleTunnelConnData(payload, ct);
+                    break;
+
+                case MessageType.TunnelConnClose:
+                    HandleTunnelConnClose(payload);
                     break;
 
                 case MessageType.Heartbeat:
@@ -1301,6 +1327,169 @@ public sealed class HostAgent
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Console.WriteLine($"[RemoteDesktop] Send {type} error: {ex.Message}");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CONSENTED TCP TUNNELS (Web / Intranet / Multi-Session RDP)
+    // -------------------------------------------------------------------------
+
+    /// <summary>Local tray action: immediately closes all active tunnels and notifies Viewer.</summary>
+    public void RevokeAllTunnels(string reason = "Stopped by local user on Host.")
+    {
+        StopAllTunnelsLocal(reason, revokedByHost: true, notifyViewer: true);
+    }
+
+    private void StopAllTunnelsLocal(string reason, bool revokedByHost, bool notifyViewer)
+    {
+        bool hadAny = _tunnels.ActiveTunnelCount > 0;
+        _tunnels.StopAllTunnels();
+        TunnelsStateChanged?.Invoke(this, 0);
+
+        if (notifyViewer && hadAny && _stream is not null)
+        {
+            var stopMsg = new TunnelStopMessage(TunnelProtocol.ProtocolVersion, "", reason, revokedByHost);
+            _ = Task.Run(() => SendTunnelPayloadAsync(MessageType.TunnelStop, stopMsg, CancellationToken.None));
+        }
+    }
+
+    private async Task HandleTunnelRequestAsync(byte[] payload, CancellationToken ct)
+    {
+        if (!await _tunnelRequestGate.WaitAsync(0, ct))
+        {
+            var busy = new TunnelDenialMessage(TunnelProtocol.ProtocolVersion, Guid.Empty.ToString("D"), "", 0,
+                "Another tunnel approval prompt is already open on the Host.");
+            await SendTunnelPayloadAsync(MessageType.TunnelDenial, busy, ct);
+            return;
+        }
+
+        try
+        {
+            var req = JsonSerializer.Deserialize<TunnelRequestMessage>(payload);
+            var (valid, err) = TunnelProtocol.ValidateRequest(req);
+            if (!valid || !Guid.TryParse(req.TunnelId, out var tunnelGuid))
+            {
+                await SendTunnelPayloadAsync(MessageType.TunnelDenial, new TunnelDenialMessage(
+                    TunnelProtocol.ProtocolVersion, req.TunnelId, req.TargetHost, req.TargetPort,
+                    err ?? "Invalid tunnel request."), ct);
+                return;
+            }
+
+            bool interactive = _interactiveCameraConsentAvailable && Environment.UserInteractive;
+            var opDisplay = string.IsNullOrWhiteSpace(req.OperatorDisplayName) ? req.OperatorId : req.OperatorDisplayName;
+            bool approved = ConsentDialog.RequestTunnelConsent(
+                opDisplay, req.OperatorId, req.TargetHost, req.TargetPort, req.Label, interactive);
+
+            Console.WriteLine($"[Tunnels] Permission {(approved ? "APPROVED" : "DENIED")} for {req.TargetHost}:{req.TargetPort} (Operator={req.OperatorId})");
+
+            if (!approved)
+            {
+                await SendTunnelPayloadAsync(MessageType.TunnelDenial, new TunnelDenialMessage(
+                    TunnelProtocol.ProtocolVersion, req.TunnelId, req.TargetHost, req.TargetPort,
+                    interactive
+                        ? "Local user denied the tunnel request."
+                        : "Tunnels require explicit local approval on an interactive desktop and are disabled in Windows Service mode."), ct);
+                return;
+            }
+
+            _tunnels.RegisterApprovedTunnel(tunnelGuid, req.TargetHost, req.TargetPort, req.OperatorId);
+            TunnelsStateChanged?.Invoke(this, _tunnels.ActiveTunnelCount);
+
+            await SendTunnelPayloadAsync(MessageType.TunnelApproval, new TunnelApprovalMessage(
+                TunnelProtocol.ProtocolVersion, req.TunnelId, req.TargetHost, req.TargetPort, req.LocalPort, req.OperatorId), ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Tunnels] Request error: {ex.Message}");
+        }
+        finally
+        {
+            _tunnelRequestGate.Release();
+        }
+    }
+
+    private void HandleTunnelStopFromViewer(byte[] payload)
+    {
+        try
+        {
+            var stop = JsonSerializer.Deserialize<TunnelStopMessage>(payload);
+            if (Guid.TryParse(stop.TunnelId, out var tid) && tid != Guid.Empty)
+                _tunnels.StopTunnel(tid);
+            else
+                _tunnels.StopAllTunnels();
+        }
+        catch
+        {
+            _tunnels.StopAllTunnels();
+        }
+        TunnelsStateChanged?.Invoke(this, _tunnels.ActiveTunnelCount);
+    }
+
+    private async Task HandleTunnelConnOpenAsync(byte[] payload, CancellationToken ct)
+    {
+        try
+        {
+            var open = JsonSerializer.Deserialize<TunnelConnOpenMessage>(payload);
+            if (!Guid.TryParse(open.TunnelId, out var tid) || !Guid.TryParse(open.ConnectionId, out var cid))
+                return;
+
+            await _tunnels.OpenConnectionAsync(
+                tid,
+                cid,
+                sendAckAsync: (ack, token) => SendTunnelPayloadAsync(MessageType.TunnelConnAck, ack, token),
+                sendDataAsync: (bytes, token) => SendTunnelDataBytesAsync(bytes, token),
+                sendCloseAsync: (close, token) => SendTunnelPayloadAsync(MessageType.TunnelConnClose, close, token),
+                sessionCt: ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Tunnels] OpenConnection error: {ex.Message}");
+        }
+    }
+
+    private void HandleTunnelConnData(byte[] payload, CancellationToken ct)
+    {
+        if (!TunnelDataCodec.TryUnpack(payload, out var tid, out var cid, out var data)) return;
+        var copy = data.ToArray();
+        _ = _tunnels.WriteDataAsync(tid, cid, copy, ct);
+    }
+
+    private void HandleTunnelConnClose(byte[] payload)
+    {
+        try
+        {
+            var close = JsonSerializer.Deserialize<TunnelConnCloseMessage>(payload);
+            if (Guid.TryParse(close.ConnectionId, out var cid))
+                _tunnels.CloseConnection(cid);
+        }
+        catch { }
+    }
+
+    private async Task SendTunnelDataBytesAsync(byte[] dataPayload, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null || !_inActiveSession) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, MessageType.TunnelConnData, dataPayload, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[Tunnels] Data send error: {ex.Message}");
+        }
+    }
+
+    private async Task SendTunnelPayloadAsync<T>(MessageType type, T msg, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, type, JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[Tunnels] Send {type} error: {ex.Message}");
         }
     }
 

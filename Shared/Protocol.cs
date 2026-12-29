@@ -93,6 +93,16 @@ public enum MessageType : byte
     RemoteDesktopFrame    = 125, // Host -> Relay -> Viewer: binary packed keyframe or dirty-region JPEG frame
     RemoteDesktopInput    = 126, // Viewer -> Relay -> Host: validated mouse/keyboard event (VIEW_AND_CONTROL only)
     RemoteDesktopStatus   = 127, // Host -> Relay -> Viewer: authoritative state, active mode, and desktop dimensions
+
+    // ---- Consented TCP Port Forwarding / Local Tunnels ----
+    TunnelRequest   = 130, // Viewer -> Relay -> Host: request explicit local approval for TCP forward to TargetHost:TargetPort
+    TunnelApproval  = 131, // Host -> Relay -> Viewer: explicit local approval for TunnelId
+    TunnelDenial    = 132, // Host -> Relay -> Viewer: explicit denial or non-interactive rejection
+    TunnelStop      = 133, // Either direction: revoke/close tunnel and all active connections
+    TunnelConnOpen  = 134, // Viewer -> Host: open a TCP socket under an approved TunnelId
+    TunnelConnAck   = 135, // Host -> Viewer: TCP socket connect result (success/error)
+    TunnelConnData  = 136, // Either direction: binary framed raw TCP bytes ([16B TunnelId][16B ConnId][bytes])
+    TunnelConnClose = 137, // Either direction: close TCP socket ConnectionId
 }
 
 public readonly record struct MouseMoveMessage(int X, int Y);

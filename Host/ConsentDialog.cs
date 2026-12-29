@@ -59,10 +59,9 @@ public static class ConsentDialog
         if (!interactiveDesktopAvailable)
             return false; // A Windows Service/session-0 process cannot obtain meaningful local consent.
 
-        var result = DialogResult.No;
-        void Show()
+        return TrayApplicationContext.InvokeOnUiThread(() =>
         {
-            result = MessageBox.Show(
+            var result = MessageBox.Show(
                 $"A remote administrator is requesting to {operation} using this computer's camera.\n\n" +
                 $"Camera: {deviceName}\n" +
                 "Live video and still snapshots will be visible to the connected remote administrator.\n\n" +
@@ -70,20 +69,43 @@ public static class ConsentDialog
                 "Remote Admin - Camera Permission Required",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2,
                 MessageBoxOptions.DefaultDesktopOnly);
-        }
+            return result == DialogResult.Yes;
+        });
+    }
 
-        if (Application.OpenForms.Count > 0)
-        {
-            var form = Application.OpenForms[0];
-            if (form?.InvokeRequired == true) form.Invoke((Action)Show);
-            else Show();
-        }
-        else
-        {
-            Show();
-        }
+    /// <summary>
+    /// Explicit local interactive consent prompt for TCP Port Forwarding / Local Tunnels.
+    /// Shows the authenticated operator and exact TargetHost:TargetPort destination.
+    /// NEVER bypassed by silent/unattended/Windows Service modes. Defaults to Deny.
+    /// </summary>
+    public static bool RequestTunnelConsent(
+        string operatorDisplayName,
+        string operatorId,
+        string targetHost,
+        int targetPort,
+        string label,
+        bool interactiveDesktopAvailable)
+    {
+        if (!interactiveDesktopAvailable || !Environment.UserInteractive)
+            return false;
 
-        return result == DialogResult.Yes;
+        return TrayApplicationContext.InvokeOnUiThread(() =>
+        {
+            var desc = string.IsNullOrWhiteSpace(label) ? $"{targetHost}:{targetPort}" : $"{label} ({targetHost}:{targetPort})";
+            var result = MessageBox.Show(
+                $"An authorized administrator is requesting to open a local network tunnel through this computer.\n\n" +
+                $"Operator: {operatorDisplayName} ({operatorId})\n" +
+                $"Destination: {desc}\n\n" +
+                "This lets the administrator access that network port (such as a local web portal or RDP session) from their own machine without touching your screen.\n" +
+                "You can stop all active tunnels anytime from the Remote Admin tray icon.\n\n" +
+                "Allow this tunnel?",
+                "Remote Admin - Tunnel Permission Required",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2,
+                MessageBoxOptions.DefaultDesktopOnly);
+            return result == DialogResult.Yes;
+        });
     }
 
     /// <summary>
@@ -103,25 +125,8 @@ public static class ConsentDialog
         if (!interactiveDesktopAvailable || !Environment.UserInteractive)
             return new RemoteDesktopConsentResult(RemoteDesktopConsentDecision.Deny);
 
-        var decision = new RemoteDesktopConsentResult(RemoteDesktopConsentDecision.Deny);
-
-        void ShowPrompt()
-        {
-            decision = ShowRemoteDesktopDialog(operatorDisplayName, operatorId, requestedMode, isEscalation);
-        }
-
-        if (Application.OpenForms.Count > 0)
-        {
-            var form = Application.OpenForms[0];
-            if (form?.InvokeRequired == true) form.Invoke((Action)ShowPrompt);
-            else ShowPrompt();
-        }
-        else
-        {
-            ShowPrompt();
-        }
-
-        return decision;
+        return TrayApplicationContext.InvokeOnUiThread(() =>
+            ShowRemoteDesktopDialog(operatorDisplayName, operatorId, requestedMode, isEscalation));
     }
 
     private static RemoteDesktopConsentResult ShowRemoteDesktopDialog(
@@ -176,8 +181,8 @@ public static class ConsentDialog
                   "Choosing Deny keeps your session in VIEW ONLY mode."
                 : $"Operator: {operatorDisplayName} ({operatorId})\n" +
                   $"Requested Mode: {modeText}\n\n" +
-                  "A minimizable Remote Desktop Session window will remain open while active.\n" +
-                  "Close that window (X) at any time to revoke access immediately.",
+                  "A visible top banner will stay on screen while active.\n" +
+                  "Click 'Stop Remote Desktop' anytime to revoke access immediately.",
             Font = new Font("Segoe UI", 9.5f),
             Location = new Point(18, 46),
             Size = new Size(474, isEscalation ? 124 : 112)

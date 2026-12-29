@@ -55,6 +55,14 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<byte[]>? RemoteDesktopFrameReceived;
     public event EventHandler<RemoteDesktopStatusMessage>? RemoteDesktopStatusReceived;
 
+    // ---- Consented TCP Tunnels events ----
+    public event EventHandler<TunnelApprovalMessage>? TunnelApprovalReceived;
+    public event EventHandler<TunnelDenialMessage>? TunnelDenialReceived;
+    public event EventHandler<TunnelStopMessage>? TunnelStopReceived;
+    public event EventHandler<TunnelConnAckMessage>? TunnelConnAckReceived;
+    public event EventHandler<byte[]>? TunnelConnDataReceived;
+    public event EventHandler<TunnelConnCloseMessage>? TunnelConnCloseReceived;
+
     /// <summary>
     /// Connect to the relay server and authenticate.
     /// - Sub-admins: pass their LicenseKey and AdminToken.
@@ -319,6 +327,31 @@ public sealed class ViewerClient : IAsyncDisposable
                         var rdStatus = JsonSerializer.Deserialize<RemoteDesktopStatusMessage>(payload);
                         RemoteDesktopStatusReceived?.Invoke(this, rdStatus);
                         break;
+
+                    // ---- Consented TCP Tunnels ----
+                    case MessageType.TunnelApproval:
+                        TunnelApprovalReceived?.Invoke(this, JsonSerializer.Deserialize<TunnelApprovalMessage>(payload));
+                        break;
+
+                    case MessageType.TunnelDenial:
+                        TunnelDenialReceived?.Invoke(this, JsonSerializer.Deserialize<TunnelDenialMessage>(payload));
+                        break;
+
+                    case MessageType.TunnelStop:
+                        TunnelStopReceived?.Invoke(this, JsonSerializer.Deserialize<TunnelStopMessage>(payload));
+                        break;
+
+                    case MessageType.TunnelConnAck:
+                        TunnelConnAckReceived?.Invoke(this, JsonSerializer.Deserialize<TunnelConnAckMessage>(payload));
+                        break;
+
+                    case MessageType.TunnelConnData:
+                        TunnelConnDataReceived?.Invoke(this, payload);
+                        break;
+
+                    case MessageType.TunnelConnClose:
+                        TunnelConnCloseReceived?.Invoke(this, JsonSerializer.Deserialize<TunnelConnCloseMessage>(payload));
+                        break;
                 }
             }
         }
@@ -375,6 +408,38 @@ public sealed class ViewerClient : IAsyncDisposable
 
     public Task SendRemoteDesktopInputAsync(RemoteDesktopInputMessage input) =>
         SendAsync(MessageType.RemoteDesktopInput, input);
+
+    // ---- Consented TCP Tunnels ----
+
+    public Task RequestTunnelAsync(string tunnelId, string targetHost, int targetPort, int localPort, string label) =>
+        SendAsync(MessageType.TunnelRequest, new TunnelRequestMessage(
+            TunnelProtocol.ProtocolVersion,
+            tunnelId,
+            targetHost,
+            targetPort,
+            localPort,
+            label,
+            OperatorId: "",          // Stamped authoritatively by RelayServer
+            OperatorDisplayName: ""));
+
+    public Task StopTunnelAsync(string tunnelId, string reason = "Stopped by Viewer.") =>
+        SendAsync(MessageType.TunnelStop, new TunnelStopMessage(
+            TunnelProtocol.ProtocolVersion,
+            tunnelId,
+            reason,
+            RevokedByHost: false));
+
+    public Task SendTunnelConnOpenAsync(TunnelConnOpenMessage msg) =>
+        SendAsync(MessageType.TunnelConnOpen, msg);
+
+    public Task SendTunnelConnCloseAsync(TunnelConnCloseMessage msg) =>
+        SendAsync(MessageType.TunnelConnClose, msg);
+
+    public async Task SendTunnelConnDataAsync(byte[] packedPayload)
+    {
+        if (_stream is null) return;
+        await MessageFraming.WriteFrameAsync(_stream, MessageType.TunnelConnData, packedPayload);
+    }
 
     // ---- Input forwarding ----
 

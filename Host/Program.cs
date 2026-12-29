@@ -157,6 +157,13 @@ try
         trayContext.DowngradeRemoteDesktopToViewOnlyRequested += (_, _) =>
             agent.DowngradeRemoteDesktopToViewOnly("Local user switched Remote Desktop to VIEW ONLY.");
 
+        agent.TunnelsStateChanged += (_, activeCount) =>
+        {
+            trayContext.SetTunnelsState(activeCount);
+        };
+        trayContext.StopTunnelsRequested += (_, _) =>
+            agent.RevokeAllTunnels("Stopped by local user on Host.");
+
         agent.ConnectionStateChanged += (_, status) =>
         {
             Log.Information("[HostAgent] {Status}", status);

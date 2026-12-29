@@ -5,21 +5,15 @@ using RemoteAdminTool.Shared;
 namespace RemoteAdminTool.Host.RemoteDesktop;
 
 /// <summary>
-/// Movable, minimizable Host Session Control Window displayed while a Remote Desktop (VNC)
-/// session is active. Stays visible in the Windows taskbar so the Host user can minimize it
-/// out of their way while working, downgrade control to VIEW ONLY in 1 click, or close the
-/// window (X) / click 'Stop &amp; Revoke Access' to immediately terminate remote access.
+/// Sleek, lightweight, non-freezing top-center banner displayed on the Host desktop whenever
+/// a Consent-Based Remote Desktop (VNC) session is active. Clearly shows the access mode,
+/// operator name, share scope, and instant 'View Only' / 'Stop Remote Desktop' buttons.
 /// </summary>
 public sealed class RemoteDesktopBannerForm : Form
 {
-    private readonly Label _modeBadge;
-    private readonly Label _operatorLabel;
-    private readonly Label _scopeLabel;
-    private readonly Label _timerLabel;
+    private readonly Label _statusLabel;
     private readonly Button _viewOnlyButton;
     private readonly Button _stopButton;
-    private readonly System.Windows.Forms.Timer _elapsedTimer;
-    private DateTime _sessionStartedUtc = DateTime.UtcNow;
     private bool _allowProgrammaticHide;
 
     public event EventHandler? StopRequested;
@@ -27,176 +21,113 @@ public sealed class RemoteDesktopBannerForm : Form
 
     public RemoteDesktopBannerForm()
     {
-        Text = "Remote Desktop Session Active — Close to Revoke";
-        FormBorderStyle = FormBorderStyle.FixedSingle;
+        FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
-        MinimizeBox = true;
-        MaximizeBox = false;
-        ShowInTaskbar = true;
-        TopMost = false;
-        ClientSize = new Size(420, 176);
-        BackColor = Color.FromArgb(30, 30, 46);
-        ForeColor = Color.FromArgb(205, 214, 244);
+        TopMost = true;
+        ShowInTaskbar = false;
+        Text = "Remote Desktop Active";
+        BackColor = Color.FromArgb(24, 38, 58);
+        Padding = new Padding(12, 5, 12, 5);
+        Height = 40;
+        Width = 680;
 
-        _modeBadge = new Label
+        var layout = new TableLayoutPanel
         {
-            Text = "● VIEW ONLY",
-            AutoSize = false,
-            Size = new Size(384, 28),
-            Location = new Point(18, 14),
-            TextAlign = ContentAlignment.MiddleCenter,
-            Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-            BackColor = Color.FromArgb(137, 180, 250),
-            ForeColor = Color.FromArgb(30, 30, 46)
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.Transparent
         };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        _operatorLabel = new Label
+        _statusLabel = new Label
         {
-            Text = "Operator: Authorized Admin",
-            Location = new Point(18, 52),
-            Size = new Size(270, 20),
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(205, 214, 244),
-            AutoEllipsis = true
-        };
-
-        _timerLabel = new Label
-        {
-            Text = "00:00:00",
-            Location = new Point(296, 52),
-            Size = new Size(106, 20),
-            TextAlign = ContentAlignment.MiddleRight,
-            Font = new Font("Consolas", 9.5f, FontStyle.Bold),
-            ForeColor = Color.FromArgb(166, 173, 200)
-        };
-
-        _scopeLabel = new Label
-        {
-            Text = "Sharing: Full Screen (Entire Desktop)",
-            Location = new Point(18, 76),
-            Size = new Size(384, 20),
-            Font = new Font("Segoe UI", 9f),
-            ForeColor = Color.FromArgb(166, 173, 200),
-            AutoEllipsis = true
-        };
-
-        var hintLabel = new Label
-        {
-            Text = "You can minimize this window while working. Closing it (X) immediately revokes access.",
-            Location = new Point(18, 100),
-            Size = new Size(384, 20),
-            Font = new Font("Segoe UI", 8f),
-            ForeColor = Color.FromArgb(108, 112, 134),
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
             AutoEllipsis = true
         };
 
         _viewOnlyButton = new Button
         {
             Text = "Switch to View Only",
-            Location = new Point(18, 130),
-            Size = new Size(176, 32),
+            AutoSize = true,
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(137, 180, 250),
             ForeColor = Color.FromArgb(30, 30, 46),
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            Cursor = Cursors.Hand
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Padding = new Padding(8, 2, 8, 2),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(8, 0, 0, 0),
+            Visible = false
         };
         _viewOnlyButton.FlatAppearance.BorderSize = 0;
         _viewOnlyButton.Click += (_, _) => DowngradeToViewOnlyRequested?.Invoke(this, EventArgs.Empty);
 
         _stopButton = new Button
         {
-            Text = "Stop & Revoke Access",
-            Location = new Point(206, 130),
-            Size = new Size(196, 32),
+            Text = "Stop Remote Desktop",
+            AutoSize = true,
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(243, 139, 168),
             ForeColor = Color.FromArgb(30, 30, 46),
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            Cursor = Cursors.Hand
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Padding = new Padding(8, 2, 8, 2),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(8, 0, 0, 0)
         };
         _stopButton.FlatAppearance.BorderSize = 0;
         _stopButton.Click += (_, _) => StopRequested?.Invoke(this, EventArgs.Empty);
 
-        Controls.Add(_modeBadge);
-        Controls.Add(_operatorLabel);
-        Controls.Add(_timerLabel);
-        Controls.Add(_scopeLabel);
-        Controls.Add(hintLabel);
-        Controls.Add(_viewOnlyButton);
-        Controls.Add(_stopButton);
+        layout.Controls.Add(_statusLabel, 0, 0);
+        layout.Controls.Add(_viewOnlyButton, 1, 0);
+        layout.Controls.Add(_stopButton, 2, 0);
+        Controls.Add(layout);
 
-        _elapsedTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        _elapsedTimer.Tick += (_, _) => UpdateElapsedLabel();
-
-        PositionBottomRight();
+        PositionTopCenter();
     }
 
-    public void UpdateSession(RemoteDesktopAccessMode mode, string? operatorDisplayName, string? sharedWindowTitle, bool resetTimer)
+    public void UpdateSession(RemoteDesktopAccessMode mode, string? operatorDisplayName, string? sharedWindowTitle)
     {
         var op = string.IsNullOrWhiteSpace(operatorDisplayName) ? "Authorized Admin" : operatorDisplayName;
-        _operatorLabel.Text = $"Operator: {op}";
-        _scopeLabel.Text = string.IsNullOrWhiteSpace(sharedWindowTitle)
-            ? "Sharing: Full Screen (Entire Desktop)"
-            : $"Sharing Window: {sharedWindowTitle}";
+        var scope = string.IsNullOrWhiteSpace(sharedWindowTitle) ? "Full Screen" : sharedWindowTitle;
 
         if (mode == RemoteDesktopAccessMode.ViewAndControl)
         {
-            _modeBadge.BackColor = Color.FromArgb(249, 226, 175);
-            _modeBadge.ForeColor = Color.FromArgb(30, 30, 46);
-            _modeBadge.Text = "● REMOTE DESKTOP ACTIVE — VIEW & CONTROL";
-            _viewOnlyButton.Enabled = true;
-            _viewOnlyButton.BackColor = Color.FromArgb(137, 180, 250);
+            BackColor = Color.FromArgb(60, 28, 38);
+            _statusLabel.ForeColor = Color.FromArgb(249, 226, 175);
+            _statusLabel.Text = $"● REMOTE DESKTOP — VIEW & CONTROL · {op} · {scope}";
+            _viewOnlyButton.Visible = true;
         }
         else
         {
-            _modeBadge.BackColor = Color.FromArgb(137, 180, 250);
-            _modeBadge.ForeColor = Color.FromArgb(30, 30, 46);
-            _modeBadge.Text = "● REMOTE DESKTOP ACTIVE — VIEW ONLY";
-            _viewOnlyButton.Enabled = false;
-            _viewOnlyButton.BackColor = Color.FromArgb(69, 71, 90);
+            BackColor = Color.FromArgb(24, 38, 58);
+            _statusLabel.ForeColor = Color.FromArgb(137, 180, 250);
+            _statusLabel.Text = $"● REMOTE DESKTOP — VIEW ONLY · {op} · {scope}";
+            _viewOnlyButton.Visible = false;
         }
 
-        if (resetTimer)
-        {
-            _sessionStartedUtc = DateTime.UtcNow;
-            UpdateElapsedLabel();
-        }
-        if (!_elapsedTimer.Enabled) _elapsedTimer.Start();
+        PositionTopCenter();
     }
 
     public void HideForInactiveSession()
     {
         _allowProgrammaticHide = true;
-        try
-        {
-            _elapsedTimer.Stop();
-            Hide();
-        }
-        finally
-        {
-            _allowProgrammaticHide = false;
-        }
+        try { Hide(); }
+        finally { _allowProgrammaticHide = false; }
     }
 
-    private void UpdateElapsedLabel()
-    {
-        var elapsed = DateTime.UtcNow - _sessionStartedUtc;
-        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
-        _timerLabel.Text = elapsed.ToString(@"hh\:mm\:ss");
-    }
-
-    private void PositionBottomRight()
+    private void PositionTopCenter()
     {
         var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
-        Location = new Point(
-            Math.Max(area.Left + 12, area.Right - Width - 16),
-            Math.Max(area.Top + 12, area.Bottom - Height - 16));
+        Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + 4);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        // Closing this session window (clicking X or Alt+F4) immediately revokes remote access.
         if (e.CloseReason == CloseReason.UserClosing && !_allowProgrammaticHide)
         {
             e.Cancel = true;
@@ -204,15 +135,5 @@ public sealed class RemoteDesktopBannerForm : Form
             return;
         }
         base.OnFormClosing(e);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _elapsedTimer.Stop();
-            _elapsedTimer.Dispose();
-        }
-        base.Dispose(disposing);
     }
 }

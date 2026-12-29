@@ -570,6 +570,10 @@
                                 Click="TabRemoteDesktopBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
                                 ToolTip="Consent-based Remote Desktop (VNC) with explicit dual-mode VIEW_ONLY / VIEW_AND_CONTROL authorization"/>
+                        <Button x:Name="TabTunnelsBtn" Content="Tunnels"
+                                Click="TabTunnelsBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
+                                ToolTip="Consented TCP Port Forwarding — browse Host LAN web portals or launch Multi-Session RDP without disturbing the Host user"/>
                     </WrapPanel>
 
                     <ComboBox x:Name="MonitorSelector" Style="{StaticResource DarkComboBox}"
@@ -1362,6 +1366,116 @@
                     </Grid>
                 </Border>
             </Grid>
+
+            <!-- TAB: Consented TCP Tunnels (Web / Intranet / Multi-Session RDP) -->
+            <ScrollViewer x:Name="TunnelsPanel" Grid.Row="1" Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="#11111b">
+                <StackPanel Margin="20,16">
+                    <DockPanel Margin="0,0,0,12">
+                        <TextBlock Text="Consented TCP Tunnels (Web &amp; Multi-Session RDP)" Foreground="#cba6f7"
+                                   FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TunnelStatusText"
+                                   Text="Open web portals in your own browser or launch RDP without disturbing the Host user (local Host approval required)."
+                                   Foreground="#6c7086" FontSize="11" VerticalAlignment="Center" Margin="14,0,0,0" TextWrapping="Wrap"/>
+                    </DockPanel>
+
+                    <!-- New Tunnel Form -->
+                    <Border Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <TextBlock Text="Quick Presets" Foreground="#89b4fa" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <WrapPanel Margin="0,0,0,12">
+                                <Button Content="🌐 Local Web (127.0.0.1:8080)" Click="TunnelPresetLocalWeb_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11" Margin="0,0,8,6"/>
+                                <Button Content="🔌 Router / LAN Web (192.168.1.1:80)" Click="TunnelPresetRouter_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11" Margin="0,0,8,6"/>
+                                <Button Content="🖥️ Multi-Session RDP / VM (127.0.0.1:3389)" Click="TunnelPresetRdp_Click"
+                                        Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11" Margin="0,0,8,6"/>
+                            </WrapPanel>
+
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <StackPanel Margin="0,0,10,8" Width="180">
+                                    <TextBlock Text="Target Host (on Host network)" Foreground="#a6adc8" FontSize="10" Margin="0,0,0,3"/>
+                                    <TextBox x:Name="TunnelTargetHostBox" Text="127.0.0.1"
+                                             Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                             CaretBrush="#cdd6f4" Padding="6,5" FontSize="12"/>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,10,8" Width="100">
+                                    <TextBlock Text="Target Port" Foreground="#a6adc8" FontSize="10" Margin="0,0,0,3"/>
+                                    <TextBox x:Name="TunnelTargetPortBox" Text="8080"
+                                             Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                             CaretBrush="#cdd6f4" Padding="6,5" FontSize="12"/>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,10,8" Width="120">
+                                    <TextBlock Text="Local Port (your PC)" Foreground="#a6adc8" FontSize="10" Margin="0,0,0,3"/>
+                                    <TextBox x:Name="TunnelLocalPortBox" Text="18080"
+                                             Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                             CaretBrush="#cdd6f4" Padding="6,5" FontSize="12"/>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,10,8" Width="170">
+                                    <TextBlock Text="Label (optional)" Foreground="#a6adc8" FontSize="10" Margin="0,0,0,3"/>
+                                    <TextBox x:Name="TunnelLabelBox" Text="Local Web App"
+                                             Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                             CaretBrush="#cdd6f4" Padding="6,5" FontSize="12"/>
+                                </StackPanel>
+                                <Button x:Name="RequestTunnelBtn" Content="Request Tunnel"
+                                        Click="RequestTunnelBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Background="#a6e3a1" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                        Padding="14,6" Margin="0,14,0,8" FontSize="11"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Active & Pending Tunnels -->
+                    <Border Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <TextBlock Text="Active Tunnels (Bound to 127.0.0.1 on your PC only)" Foreground="#89b4fa"
+                                       FontSize="12" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                            <ItemsControl x:Name="ActiveTunnelsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#181825" BorderBrush="#313244" BorderThickness="1"
+                                                CornerRadius="6" Padding="12,8" Margin="0,0,0,8">
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="🌐 Open Browser"
+                                                            Tag="{Binding}" Click="TunnelOpenBrowser_Click"
+                                                            IsEnabled="{Binding IsActive, Mode=OneWay}"
+                                                            Style="{StaticResource SidebarButton}"
+                                                            Background="#89b4fa" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                                            Padding="8,4" Margin="0,0,6,0" FontSize="10"/>
+                                                    <Button Content="🖥️ Launch RDP"
+                                                            Tag="{Binding}" Click="TunnelLaunchRdp_Click"
+                                                            IsEnabled="{Binding IsActive, Mode=OneWay}"
+                                                            Style="{StaticResource SidebarButton}"
+                                                            Background="#cba6f7" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                                            Padding="8,4" Margin="0,0,6,0" FontSize="10"/>
+                                                    <Button Content="Stop"
+                                                            Tag="{Binding}" Click="TunnelStopItem_Click"
+                                                            Style="{StaticResource SidebarButton}"
+                                                            Background="#f38ba8" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                                            Padding="8,4" Margin="0" FontSize="10"/>
+                                                </StackPanel>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayTitle, Mode=OneWay}"
+                                                               Foreground="#cdd6f4" FontSize="12" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding EndpointSummary, Mode=OneWay}"
+                                                               Foreground="#a6adc8" FontSize="11" Margin="0,2,0,0"/>
+                                                    <TextBlock Text="{Binding StatusLabel, Mode=OneWay}"
+                                                               Foreground="{Binding StatusColor, Mode=OneWay}"
+                                                               FontSize="10" FontWeight="SemiBold" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="NoTunnelsPlaceholder" Text="No active tunnels yet. Pick a preset or enter a Target Host &amp; Port above."
+                                       Foreground="#6c7086" FontSize="11" Margin="2,4,0,2"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
 
             <!-- Placeholder (no session) -->
             <StackPanel x:Name="NoSessionPlaceholder" Grid.Row="1"

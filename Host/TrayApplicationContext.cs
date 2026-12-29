@@ -5,27 +5,32 @@ using RemoteAdminTool.Shared;
 namespace RemoteAdminTool.Host;
 
 /// <summary>
-/// Keeps a visible tray icon at all times. This is a deliberate design choice, not
-/// boilerplate: a remote-access tool should never run invisibly, even on a machine
-/// you own. The icon/text changes when a viewer is actively connected.
+/// Keeps a visible tray icon at all times and provides a guaranteed WinForms STA UI-thread
+/// marshaling handle so all dialogs and banners run on the live message pump (zero freezing).
 /// </summary>
 public sealed class TrayApplicationContext : ApplicationContext
 {
+    private static Control? _globalUiMarshal;
+
+    private readonly Control _uiMarshal;
     private readonly NotifyIcon _notifyIcon;
-    private readonly ToolStripMenuItem _stopCameraItem;
-    private readonly ToolStripMenuItem _showRemoteDesktopWindowItem;
     private readonly ToolStripMenuItem _stopRemoteDesktopItem;
-    private readonly SynchronizationContext? _uiSyncContext;
+    private readonly ToolStripMenuItem _stopTunnelsItem;
+    private readonly ToolStripMenuItem _stopCameraItem;
     private RemoteDesktopBannerForm? _remoteDesktopBanner;
-    private bool _remoteDesktopWasActive;
 
     public event EventHandler? StopCameraRequested;
     public event EventHandler? StopRemoteDesktopRequested;
     public event EventHandler? DowngradeRemoteDesktopToViewOnlyRequested;
+    public event EventHandler? StopTunnelsRequested;
 
     public TrayApplicationContext()
     {
-        _uiSyncContext = SynchronizationContext.Current;
+        // Force creation of a Win32 HWND on the main STA thread BEFORE Application.Run().
+        // This guarantees Invoke/BeginInvoke always marshal onto the live WinForms message loop.
+        _uiMarshal = new Control();
+        _ = _uiMarshal.Handle;
+        _globalUiMarshal = _uiMarshal;
 
         _notifyIcon = new NotifyIcon
         {
@@ -35,20 +40,37 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         var menu = new ContextMenuStrip();
-        _showRemoteDesktopWindowItem = new ToolStripMenuItem("Show Remote Desktop Window") { Enabled = false };
-        _showRemoteDesktopWindowItem.Click += (_, _) => ShowRemoteDesktopWindow();
-        menu.Items.Add(_showRemoteDesktopWindowItem);
 
         _stopRemoteDesktopItem = new ToolStripMenuItem("Stop Remote Desktop") { Enabled = false };
         _stopRemoteDesktopItem.Click += (_, _) => StopRemoteDesktopRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_stopRemoteDesktopItem);
 
+        _stopTunnelsItem = new ToolStripMenuItem("Stop Active Tunnels") { Enabled = false };
+        _stopTunnelsItem.Click += (_, _) => StopTunnelsRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(_stopTunnelsItem);
+
         _stopCameraItem = new ToolStripMenuItem("Stop camera streaming") { Enabled = false };
         _stopCameraItem.Click += (_, _) => StopCameraRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_stopCameraItem);
+
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApp());
         _notifyIcon.ContextMenuStrip = menu;
+    }
+
+    /// <summary>
+    /// Marshals a synchronous UI callback (such as a consent dialog) onto the live WinForms STA thread.
+    /// </summary>
+    public static T InvokeOnUiThread<T>(Func<T> func)
+    {
+        var marshal = _globalUiMarshal;
+        if (marshal is not null && !marshal.IsDisposed && marshal.IsHandleCreated)
+        {
+            if (marshal.InvokeRequired)
+                return (T)marshal.Invoke(func)!;
+            return func();
+        }
+        return func();
     }
 
     public void SetConnectedState(bool isConnected)
@@ -70,15 +92,26 @@ public sealed class TrayApplicationContext : ApplicationContext
         });
     }
 
+    public void SetTunnelsState(int activeTunnelCount)
+    {
+        RunOnUi(() =>
+        {
+            _stopTunnelsItem.Enabled = activeTunnelCount > 0;
+            _stopTunnelsItem.Text = activeTunnelCount > 0
+                ? $"Stop Active Tunnels ({activeTunnelCount})"
+                : "Stop Active Tunnels";
+            if (activeTunnelCount > 0)
+                SetStatus($"TUNNEL ACTIVE ({activeTunnelCount})");
+            else
+                SetStatus("viewer connected");
+        });
+    }
+
     public void SetRemoteDesktopState(RemoteDesktopAccessMode mode, string? operatorDisplayName, string? sharedWindowTitle = null)
     {
         RunOnUi(() =>
         {
             bool active = mode != RemoteDesktopAccessMode.None;
-            bool isFreshSession = active && !_remoteDesktopWasActive;
-            _remoteDesktopWasActive = active;
-
-            _showRemoteDesktopWindowItem.Enabled = active;
             _stopRemoteDesktopItem.Enabled = active;
 
             if (active)
@@ -92,7 +125,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                         DowngradeRemoteDesktopToViewOnlyRequested?.Invoke(this, EventArgs.Empty);
                 }
 
-                _remoteDesktopBanner.UpdateSession(mode, operatorDisplayName, sharedWindowTitle, resetTimer: isFreshSession);
+                _remoteDesktopBanner.UpdateSession(mode, operatorDisplayName, sharedWindowTitle);
                 if (!_remoteDesktopBanner.Visible)
                     _remoteDesktopBanner.Show();
 
@@ -111,32 +144,22 @@ public sealed class TrayApplicationContext : ApplicationContext
         });
     }
 
-    private void ShowRemoteDesktopWindow()
+    public void SetStatus(string status)
     {
         RunOnUi(() =>
         {
-            if (_remoteDesktopBanner is null || _remoteDesktopBanner.IsDisposed) return;
-            if (_remoteDesktopBanner.WindowState == FormWindowState.Minimized)
-                _remoteDesktopBanner.WindowState = FormWindowState.Normal;
-            if (!_remoteDesktopBanner.Visible)
-                _remoteDesktopBanner.Show();
-            _remoteDesktopBanner.Activate();
+            var full = $"Remote Admin Host: {status}";
+            // WinForms NotifyIcon.Text has a strict 63-character limit
+            _notifyIcon.Text = full.Length > 63 ? full[..63] : full;
         });
-    }
-
-    public void SetStatus(string status)
-    {
-        var full = $"Remote Admin Host: {status}";
-        // WinForms NotifyIcon.Text has a strict 63-character limit
-        _notifyIcon.Text = full.Length > 63 ? full[..63] : full;
     }
 
     private void RunOnUi(Action action)
     {
         try
         {
-            if (_uiSyncContext is not null && SynchronizationContext.Current != _uiSyncContext)
-                _uiSyncContext.Post(_ => { try { action(); } catch { } }, null);
+            if (!_uiMarshal.IsDisposed && _uiMarshal.IsHandleCreated && _uiMarshal.InvokeRequired)
+                _uiMarshal.BeginInvoke(action);
             else
                 action();
         }
@@ -152,6 +175,9 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _remoteDesktopBanner.Dispose();
                 _remoteDesktopBanner = null;
             }
+            if (!_uiMarshal.IsDisposed)
+                _uiMarshal.Dispose();
+            _globalUiMarshal = null;
         }
         catch { }
         _notifyIcon.Visible = false;
