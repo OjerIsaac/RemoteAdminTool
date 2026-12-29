@@ -282,6 +282,18 @@ public partial class MainWindow : Window
 
     // ---- Host list events ----
 
+    private string ResolveTenantDisplayName(string tenantId, string? serverTenantName)
+    {
+        if (!string.IsNullOrWhiteSpace(serverTenantName) &&
+            !string.Equals(serverTenantName, tenantId, StringComparison.OrdinalIgnoreCase))
+            return serverTenantName;
+
+        var match = Tenants.FirstOrDefault(t => string.Equals(t.TenantId, tenantId, StringComparison.OrdinalIgnoreCase));
+        return match is not null && !string.IsNullOrWhiteSpace(match.DisplayName)
+            ? match.DisplayName
+            : (serverTenantName ?? "");
+    }
+
     private void OnHostListReceived(object? sender, HostInfoMessage[] hosts)
     {
         Dispatcher.Invoke(() =>
@@ -294,7 +306,11 @@ public partial class MainWindow : Window
             Nodes.Clear();
             foreach (var host in hosts)
             {
-                var vm = new NodeViewModel(host, isSuperAdmin, _locallyHiddenMachineIds.Contains(host.MachineId));
+                var resolvedName = isSuperAdmin ? ResolveTenantDisplayName(host.TenantId, host.TenantName) : host.TenantName;
+                var enriched = string.Equals(resolvedName, host.TenantName, StringComparison.Ordinal)
+                    ? host
+                    : host with { TenantName = resolvedName };
+                var vm = new NodeViewModel(enriched, isSuperAdmin, _locallyHiddenMachineIds.Contains(host.MachineId));
                 if (prevStates.TryGetValue(host.MachineId, out var prev))
                 {
                     vm.IsConnected            = host.IsOnline && prev.IsConnected;
@@ -313,20 +329,21 @@ public partial class MainWindow : Window
         Dispatcher.Invoke(() =>
         {
             var isSuperAdmin = _client?.IsSuperAdmin == true;
+            var resolvedName = isSuperAdmin ? ResolveTenantDisplayName(msg.TenantId, msg.TenantName) : msg.TenantName;
             var existing = Nodes.FirstOrDefault(n => n.MachineId == msg.MachineId);
             if (existing is not null)
             {
                 existing.IsOnline = true;
                 existing.LastSeen = DateTime.UtcNow;
-                if (!string.IsNullOrWhiteSpace(msg.TenantName))
-                    existing.TenantName = msg.TenantName;
+                if (!string.IsNullOrWhiteSpace(resolvedName))
+                    existing.TenantName = resolvedName;
                 existing.HiddenFromSubAdmin = msg.HiddenFromSubAdmin;
             }
             else
             {
                 Nodes.Insert(0, new NodeViewModel(
                     new HostInfoMessage(msg.MachineId, msg.MachineName, "", true, DateTime.UtcNow,
-                        msg.TenantId, msg.TenantName, msg.HiddenFromSubAdmin),
+                        msg.TenantId, resolvedName, msg.HiddenFromSubAdmin),
                     isSuperAdmin,
                     _locallyHiddenMachineIds.Contains(msg.MachineId)));
             }
@@ -371,7 +388,17 @@ public partial class MainWindow : Window
         {
             Tenants.Clear();
             foreach (var t in tenants) Tenants.Add(new TenantViewModel(t));
+
+            // Backfill human-readable Sub-Admin names on all loaded nodes
+            var nameMap = Tenants.ToDictionary(t => t.TenantId, t => t.DisplayName, StringComparer.OrdinalIgnoreCase);
+            foreach (var n in Nodes)
+            {
+                if (nameMap.TryGetValue(n.TenantId, out var displayName) && !string.IsNullOrWhiteSpace(displayName))
+                    n.TenantName = displayName;
+            }
+
             RebuildNodeTenantFilterOptions();
+            RefreshNodesView();
             RefreshTenantsView();
         });
     }
