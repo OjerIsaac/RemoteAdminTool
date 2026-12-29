@@ -7,8 +7,14 @@ namespace RemoteAdminTool.Shared;
 /// </summary>
 public static class MessageFraming
 {
+    /// <summary>Maximum allowed wire frame size (32 MB) to prevent memory-exhaustion DoS attacks.</summary>
+    public const int MaxFrameBytes = 32 * 1024 * 1024;
+
     public static async Task WriteFrameAsync(Stream stream, MessageType type, byte[] payload, CancellationToken ct = default)
     {
+        if (payload.Length + 1 > MaxFrameBytes)
+            throw new InvalidDataException($"Outgoing frame size ({payload.Length + 1} bytes) exceeds MaxFrameBytes ({MaxFrameBytes}).");
+
         var frame = new byte[4 + 1 + payload.Length];
         BitConverter.TryWriteBytes(frame.AsSpan(0, 4), payload.Length + 1); // +1 for the type byte
         frame[4] = (byte)type;
@@ -24,9 +30,9 @@ public static class MessageFraming
     {
         var lengthBuf = await ReadExactAsync(stream, 4, ct);
         var totalLength = BitConverter.ToInt32(lengthBuf, 0);
-        if (totalLength < 1)
+        if (totalLength < 1 || totalLength > MaxFrameBytes)
         {
-            throw new InvalidDataException("Invalid frame length received.");
+            throw new InvalidDataException($"Invalid frame length received: {totalLength} bytes.");
         }
 
         var body = await ReadExactAsync(stream, totalLength, ct);

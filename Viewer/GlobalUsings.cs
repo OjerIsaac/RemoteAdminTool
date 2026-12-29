@@ -1,7 +1,4 @@
-// Global using aliases for the Viewer project.
-// These resolve all ambiguities between System.Windows.Forms, System.Drawing,
-// and the WPF namespaces that this project primarily uses.
-// UseWindowsForms is needed only for WinForms.FolderBrowserDialog.
+// Global using aliases for the Viewer WPF project.
 
 global using Application          = System.Windows.Application;
 global using Brushes              = System.Windows.Media.Brushes;
@@ -21,4 +18,3 @@ global using MouseButtonEventArgs = System.Windows.Input.MouseButtonEventArgs;
 global using MouseWheelEventArgs  = System.Windows.Input.MouseWheelEventArgs;
 global using OpenFileDialog       = Microsoft.Win32.OpenFileDialog;
 global using RichTextBox          = System.Windows.Controls.RichTextBox;
-global using WinForms             = System.Windows.Forms;

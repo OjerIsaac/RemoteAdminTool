@@ -106,14 +106,21 @@ app.MapGet("/", () => Results.Ok(new
     timestamp = DateTime.UtcNow
 }));
 
-// Auto-update version manifest
+// Auto-update version manifest (rate-limited against token brute-force)
 app.MapGet("/api/version", async (HttpContext context) =>
 {
+    var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    if (!rateLimiter.IsAllowed(ip))
+        return Results.StatusCode(429);
+
     var providedToken = context.Request.Headers["X-Host-Token"].FirstOrDefault()?.Trim() ?? "";
     var globalToken   = Environment.GetEnvironmentVariable("Auth__HostToken") ?? "";
 
     if (string.IsNullOrEmpty(providedToken))
+    {
+        rateLimiter.RecordFailure(ip);
         return Results.Unauthorized();
+    }
 
     static bool FixedMatch(string a, string b) =>
         !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) &&
@@ -127,7 +134,12 @@ app.MapGet("/api/version", async (HttpContext context) =>
         || (await tenantStore.GetByAdminTokenAsync(providedToken)) is not null;
 
     if (!isAuthorized)
+    {
+        rateLimiter.RecordFailure(ip);
         return Results.Unauthorized();
+    }
+
+    rateLimiter.RecordSuccess(ip);
 
     var hostVersion   = Environment.GetEnvironmentVariable("HOST_VERSION")        ?? "1.0.0";
     var viewerVersion = Environment.GetEnvironmentVariable("VIEWER_VERSION")       ?? "1.0.0";

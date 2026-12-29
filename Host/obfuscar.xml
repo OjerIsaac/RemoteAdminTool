@@ -16,8 +16,5 @@
     <SkipType name="RemoteAdminTool.Host.HostConstants" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <!-- Preserve DirectShow COM interop interfaces and callback vtables -->
     <SkipNamespace name="RemoteAdminTool.Host.Camera" />
-    <!-- Preserve Remote Desktop & Tunnel types -->
-    <SkipNamespace name="RemoteAdminTool.Host.RemoteDesktop" />
-    <SkipNamespace name="RemoteAdminTool.Host.Tunnels" />
   </Module>
 </Obfuscator>

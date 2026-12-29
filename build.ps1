@@ -344,7 +344,23 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
    - Click "Stop" anytime to release the camera and revoke authorization without disconnecting.
      (The local user on the Host can also stop camera access anytime from the system tray.)
 
-7. MANAGED NODES SEARCH & PAGINATION
+7. REMOTE DESKTOP (Consented Dual-Mode VNC & Single-Window Share)
+   - Choose "Request View Only" (watch only; input blocked by Host) or "Request View & Control".
+   - The local user on the Host explicitly approves the access level and can choose to share
+     either their Full Screen or a single open application window.
+   - Upgrading from VIEW ONLY to VIEW & CONTROL triggers a fresh local approval on the Host.
+   - A visible top banner on the Host lets the local user click "Switch to View Only" or
+     "Stop Remote Desktop" at any time.
+
+8. TUNNELS (Consented Local Web & Multi-Session RDP Port Forwarding)
+   - Forward a port on the Host's network (e.g., a local web app, router admin page, or
+     port 3389 on a Windows Server Multi-Session / Hyper-V VM) to 127.0.0.1 on your PC.
+   - Every tunnel requires explicit local approval on the Host showing the exact destination.
+   - Once approved, click "Open Browser" to browse in your own browser or "Launch RDP" to
+     start a separate Windows Remote Desktop session without disturbing the Host user.
+   - Local Host users can stop all active tunnels anytime from the system tray.
+
+9. MANAGED NODES SEARCH & PAGINATION
    - Use the search box at the top of the Managed Nodes sidebar to filter machines by name,
      ID, or OS version.
    - Use the pagination bar at the bottom (10 / 25 / 50 / All per page, Prev / Next) to browse

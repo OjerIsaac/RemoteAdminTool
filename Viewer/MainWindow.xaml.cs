@@ -2468,8 +2468,8 @@ public partial class MainWindow : Window
     {
         if (_client is null || RemoteFileList.SelectedItem is not RemoteFileEntry entry || entry.IsDirectory) return;
 
-        var dialog = new WinForms.FolderBrowserDialog { Description = "Choose save location" };
-        if (dialog.ShowDialog() != WinForms.DialogResult.OK) return;
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose save location" };
+        if (dialog.ShowDialog() != true) return;
 
         TransferProgressBar.Visibility = Visibility.Visible;
         TransferStatusText.Text = $"Downloading {entry.Name}...";
@@ -2477,7 +2477,7 @@ public partial class MainWindow : Window
         try
         {
             var progress = new Progress<double>(p => Dispatcher.Invoke(() => TransferProgress.Value = p * 100));
-            var savedPath = await _client.DownloadFileFromHostAsync(entry.FullPath, dialog.SelectedPath, progress);
+            var savedPath = await _client.DownloadFileFromHostAsync(entry.FullPath, dialog.FolderName, progress);
             TransferStatusText.Text = $"Saved to {savedPath}";
         }
         catch (Exception ex)

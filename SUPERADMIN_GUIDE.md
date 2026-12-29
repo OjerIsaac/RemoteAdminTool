@@ -60,6 +60,16 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
   - **Strict Local User Consent**: Clicking **`Start Stream`** displays a clear local approval prompt on the Host desktop (never bypassed by unattended settings, and denied in headless Windows Service mode). While active, the Host tray shows a visible indicator with a local **`Stop Camera Access`** kill-switch.
   - **Instant `Save Snapshot`**: While live streaming, click **`Save Snapshot`** to instantly freeze and save the current live frame as a `.jpg` file on your PC (zero network lag or timeout).
   - **Clean `Stop` → `Start` Cycle**: Clicking **`Stop`** cleanly releases the camera and revokes authorization without disconnecting the session; clicking **`Start Stream`** again immediately requests fresh local approval.
+- **Consent-Based Remote Desktop / VNC (`Remote Desktop` Tab)**:
+  - Dedicated dual-mode remote support session with explicit local approval on the Host: **`VIEW ONLY`** (watch desktop; Host strictly rejects all mouse/keyboard input) or **`VIEW & CONTROL`** (interactive mouse + keyboard control).
+  - **Full Screen or Single-Window Share**: The Host user can share their entire desktop OR pick a single open application window (keeping the rest of their screen private, with remote input clamped strictly inside that window).
+  - **Escalation & Instant Downgrade/Revoke**: Upgrading from `VIEW ONLY` to `VIEW & CONTROL` triggers a fresh local approval prompt on the Host. While active, a sleek top-center Host banner lets the local user click **`Switch to View Only`** or **`Stop Remote Desktop`** at any time (and automatically releases any held keys/mouse buttons).
+  - **GPU Dirty-Region Streaming**: Uses DXGI Desktop Duplication dirty rectangles + bounded 1-slot frame delivery for responsive, low-bandwidth updates.
+- **Consented TCP Tunnels (`Tunnels` Tab — Web & Multi-Session RDP)**:
+  - Forward any TCP port on the Host's network to `127.0.0.1:<localPort>` on your Admin PC over the encrypted Relay — with explicit local Host approval showing your operator name and exact `TargetHost:TargetPort`.
+  - **Web / Intranet Browsing (`🌐 Open Browser`)**: Open local web apps, routers (`192.168.1.1:80`), or internal admin portals right in **your own browser** without touching the Host user's screen, mouse, or keyboard.
+  - **Multi-Session RDP / VM (`🖥️ Launch RDP`)**: Forward port `3389` to a Windows Server Multi-Session Host or Hyper-V VM on the Host's network and launch Windows Remote Desktop (`mstsc.exe`) in 1 click for an independent desktop session.
+  - **Strict Loopback & Local Revocation**: Listeners bind only to `127.0.0.1` on the Viewer PC, show live active connections/KB counters or target errors, and can be cut anytime via **`Stop Active Tunnels`** in the Host system tray.
 
 ### 5. Enterprise Security & Silent Auto-Updates
 - **Compile-Time Byte Obfuscation**: Every build encrypts `RelayUrl`, `LicenseKeyHash`, and `HostToken` with a random 32-byte XOR key so no plaintext URLs or tokens appear in `strings` or decompilers.
@@ -139,6 +149,8 @@ Click the red **Logout** button in the top-left bar at any time to disconnect cl
 | **Device** | Machine info - CPU, RAM, OS version, uptime, IP addresses, disk space. Loaded automatically when a session starts. |
 | **Monitor** | Live CPU, RAM, disk, network stats and top running processes with a **`Kill PID`** button. |
 | **Camera** | Consented live webcam preview (`Start Stream`, `Stop`, instant `Save Snapshot` to `.jpg`). Requires explicit local user approval on the Host each time a stream starts, with an active tray indicator and local stop button on the Host. |
+| **Remote Desktop** | Dual-mode consented VNC (`VIEW ONLY` / `VIEW & CONTROL`, upgrade escalation, Full Screen or Single-Window share). Displays a visible top Host banner with **`Switch to View Only`** and **`Stop Remote Desktop`**. |
+| **Tunnels** | Consented TCP port forwarding (`127.0.0.1` loopback-only) with 1-click **`Open Browser`** (for LAN/local web portals) and **`Launch RDP`** (for Windows Server Multi-Session / VM desktops) without disturbing the logged-in Host user. |
 
 ### Session Toolbar Controls
 

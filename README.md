@@ -64,6 +64,8 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 | | **Zero File Logs on Disk** | No `logs/` folder or temporary log clutter created on client systems |
 | | **Low-Memory VM Tuning** | .NET 8 DATAS GC, pre-allocated capture buffers, and `EmptyWorkingSet` trimming optimized for 2 GB cloud VMs |
 | **Remote Control** | **Live Desktop (`Screen` Tab)** | Real-time 15 FPS adaptive JPEG DXGI GPU capture (with GDI fallback) and multi-monitor selector |
+| | **Remote Desktop (`Remote Desktop` Tab)** | Explicit-consent dual-mode VNC (`VIEW_ONLY` vs `VIEW_AND_CONTROL`) with DXGI GPU dirty-region updates, Full Screen or **Single-Window Share** choice, escalation re-prompting, and a persistent top Host banner (`Switch to View Only` & `Stop Remote Desktop`) |
+| | **Consented TCP Tunnels (`Tunnels` Tab)** | Loopback-only (`127.0.0.1`) TCP port forwarding over the Relay with explicit local Host consent — browse Host LAN web apps/routers in your own browser (`Open Browser`) or launch **Multi-Session RDP / VM** (`Launch RDP`) without disturbing the Host user |
 | | **Camera (`Camera` Tab)** | DirectShow live camera preview (with automatic `RGB24` fallback across Windows laptops/webcams) and instant `Save Snapshot` (`.jpg`); enforces explicit local Host approval, shows an active tray indicator, and cleanly re-asks permission after `Stop` |
 | | **Watch-Only & `Control Input`** | Opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` to send mouse clicks, wheel, and keystrokes |
 | | **Smart Bandwidth Saver** | Automatically pauses screen streaming on non-Screen tabs (`Terminal` / `Files` / `Device` / `Monitor`) |
@@ -179,8 +181,8 @@ After every publish, `build.ps1` prints the **SHA-256 hash** of the output EXE f
 | **License Key (Raw)** | Relay PostgreSQL DB only | Never written to client disk; `Host.exe` only carries its SHA-256 hash |
 | **Super Admin Token** | `.env` (gitignored) + Render Env only | Never compiled into any EXE; verified with constant-time `FixedTimeEquals` |
 | **Auto-Update Binaries** | GitHub Releases + Render Env | SHA-256 verified before applying; self-hash loop guard prevents restart loops |
-| **Rate Limiting** | `RelayServer` | 15 connections/IP/min; 5 auth failures trigger a 10-minute IP ban |
-| **Camera Privacy** | Host desktop + tray | Separate local approval for camera access; unattended/silent settings never grant camera permission; Windows Service mode denies camera access; active capture is visible in the Host tray and can be stopped locally |
+| **Rate Limiting & DoS Guard** | `RelayServer` & `Shared` | 15 connections/IP/min on both `/relay` and `/api/version`; 5 auth failures trigger a 10-minute IP ban; strict 32 MB `MaxFrameBytes` ceiling blocks memory-exhaustion frames |
+| **Consented Access Boundaries** | Host desktop + tray + `RelayServer` | Remote Desktop (`VIEW_ONLY` / `VIEW_AND_CONTROL`), TCP Tunnels, and Camera each enforce explicit local interactive approval (never bypassed by silent/unattended/Windows Service modes), Relay-stamped operator identity, and instant local revocation |
 
 ---
 
