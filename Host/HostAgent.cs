@@ -65,7 +65,7 @@ public sealed class HostAgent
     public event EventHandler<bool>? SessionStateChanged;
     public event EventHandler<string>? ConnectionStateChanged;
     public event EventHandler<bool>? CameraStateChanged;
-    public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName)>? RemoteDesktopStateChanged;
+    public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName, string? SharedWindowTitle)>? RemoteDesktopStateChanged;
 
     private sealed class WinFormsRemoteDesktopConsentPrompter : RemoteAdminTool.Host.RemoteDesktop.IRemoteDesktopConsentPrompter
     {
@@ -73,7 +73,7 @@ public sealed class HostAgent
         public WinFormsRemoteDesktopConsentPrompter(bool interactiveDesktopAvailable) =>
             _interactiveDesktopAvailable = interactiveDesktopAvailable;
 
-        public RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopConsentDecision Prompt(
+        public RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopConsentResult Prompt(
             string operatorDisplayName, string operatorId, RemoteDesktopAccessMode requestedMode, bool isEscalation) =>
             ConsentDialog.RequestRemoteDesktopConsent(operatorDisplayName, operatorId, requestedMode, isEscalation, _interactiveDesktopAvailable);
     }
@@ -1039,12 +1039,37 @@ public sealed class HostAgent
         StopRemoteDesktopLocal(reason, revokedByHost: true, notifyViewer: true);
     }
 
+    /// <summary>
+    /// Local session-window action: downgrades an active VIEW_AND_CONTROL session back to VIEW_ONLY,
+    /// releases all held keys/buttons, and notifies the Viewer without stopping the visual stream.
+    /// </summary>
+    public void DowngradeRemoteDesktopToViewOnly(string reason = "Local user switched session to VIEW ONLY.")
+    {
+        if (!_remoteDesktopAuth.DowngradeToViewOnly(reason)) return;
+        _remoteDesktopInput.ReleaseAllHeldInputs();
+        RemoteDesktopStateChanged?.Invoke(this, (
+            RemoteDesktopAccessMode.ViewOnly,
+            _remoteDesktopAuth.ActiveOperatorDisplayName,
+            _remoteDesktopAuth.SharedWindowTitle));
+
+        var sid = _remoteDesktopAuth.ActiveSessionId ?? Guid.Empty.ToString("D");
+        var statusMsg = new RemoteDesktopStatusMessage(
+            RemoteDesktopProtocol.ProtocolVersion,
+            sid,
+            RemoteDesktopSessionState.ActiveViewOnly,
+            RemoteDesktopAccessMode.ViewOnly,
+            reason,
+            ExpiresAtUtc: _remoteDesktopAuth.ExpiresAtUtc);
+
+        _ = Task.Run(() => SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, statusMsg, CancellationToken.None));
+    }
+
     private void StopRemoteDesktopLocal(string reason, bool revokedByHost, bool notifyViewer)
     {
         _remoteDesktopService.StopStreaming();
         _remoteDesktopInput.ReleaseAllHeldInputs();
         var stoppedSessionId = _remoteDesktopAuth.EndSession(reason, revokedByHost);
-        RemoteDesktopStateChanged?.Invoke(this, (RemoteDesktopAccessMode.None, null));
+        RemoteDesktopStateChanged?.Invoke(this, (RemoteDesktopAccessMode.None, null, null));
 
         if (notifyViewer && _stream is not null)
         {
@@ -1099,7 +1124,7 @@ public sealed class HostAgent
                 // If escalation failed while VIEW_ONLY is still active, re-affirm VIEW_ONLY status cleanly.
                 if (req.IsEscalation && _remoteDesktopAuth.ActiveMode == RemoteDesktopAccessMode.ViewOnly)
                 {
-                    var bounds = _remoteDesktopService.GetMonitorBounds(req.MonitorIndex);
+                    var bounds = _remoteDesktopService.GetActiveBounds(req.MonitorIndex, _remoteDesktopAuth.SharedWindowHandle);
                     await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, new RemoteDesktopStatusMessage(
                         RemoteDesktopProtocol.ProtocolVersion,
                         req.SessionId,
@@ -1112,12 +1137,14 @@ public sealed class HostAgent
                 }
                 else
                 {
-                    RemoteDesktopStateChanged?.Invoke(this, (RemoteDesktopAccessMode.None, null));
+                    RemoteDesktopStateChanged?.Invoke(this, (RemoteDesktopAccessMode.None, null, null));
                 }
                 return;
             }
 
-            var monBounds = _remoteDesktopService.GetMonitorBounds(req.MonitorIndex);
+            var sharedHwnd = _remoteDesktopAuth.SharedWindowHandle;
+            var sharedTitle = _remoteDesktopAuth.SharedWindowTitle;
+            var monBounds = _remoteDesktopService.GetActiveBounds(req.MonitorIndex, sharedHwnd);
             _remoteDesktopInput.UpdateMonitorBounds(monBounds.OffsetX, monBounds.OffsetY, monBounds.Width, monBounds.Height);
 
             var approval = new RemoteDesktopApprovalMessage(
@@ -1136,20 +1163,24 @@ public sealed class HostAgent
                 ? RemoteDesktopSessionState.ActiveViewAndControl
                 : RemoteDesktopSessionState.ActiveViewOnly;
 
+            var scopeSuffix = string.IsNullOrWhiteSpace(sharedTitle)
+                ? "Full Screen"
+                : $"Window: {sharedTitle}";
+
             await SendRemoteDesktopPayloadAsync(MessageType.RemoteDesktopStatus, new RemoteDesktopStatusMessage(
                 RemoteDesktopProtocol.ProtocolVersion,
                 req.SessionId,
                 activeState,
                 result.GrantedMode,
                 result.GrantedMode == RemoteDesktopAccessMode.ViewAndControl
-                    ? "Authorized for VIEW & CONTROL"
-                    : "Authorized for VIEW ONLY",
+                    ? $"Authorized for VIEW & CONTROL ({scopeSuffix})"
+                    : $"Authorized for VIEW ONLY ({scopeSuffix})",
                 monBounds.Width,
                 monBounds.Height,
                 result.ExpiresAtUtc), ct);
 
-            // Show persistent visible active indicator on Host desktop & tray.
-            RemoteDesktopStateChanged?.Invoke(this, (result.GrantedMode, _remoteDesktopAuth.ActiveOperatorDisplayName));
+            // Show persistent, minimizable Host Session Control Window & tray status.
+            RemoteDesktopStateChanged?.Invoke(this, (result.GrantedMode, _remoteDesktopAuth.ActiveOperatorDisplayName, sharedTitle));
 
             // Start streaming immediately if this was a fresh approval (escalation keeps existing stream running).
             if (!req.IsEscalation)
@@ -1159,8 +1190,10 @@ public sealed class HostAgent
                     req.MonitorIndex,
                     targetFps: 15,
                     quality: 60,
+                    sharedWindowHandle: sharedHwnd,
                     sendFrameAsync: SendRemoteDesktopFrameBytesAsync,
-                    onAuthorizationExpired: reason => StopRemoteDesktopLocal(reason, revokedByHost: false, notifyViewer: true));
+                    onBoundsUpdated: (ox, oy, w, h) => _remoteDesktopInput.UpdateMonitorBounds(ox, oy, w, h),
+                    onSessionTerminated: reason => StopRemoteDesktopLocal(reason, revokedByHost: true, notifyViewer: true));
             }
         }
         catch (Exception ex)

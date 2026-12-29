@@ -27,7 +27,10 @@ public readonly record struct CapturedDesktopRegion(
     int RectY,
     int RectWidth,
     int RectHeight,
-    byte[] JpegBytes
+    byte[] JpegBytes,
+    int ScreenOffsetX = 0,
+    int ScreenOffsetY = 0,
+    bool SharedWindowClosed = false
 );
 
 /// <summary>
@@ -50,12 +53,36 @@ public sealed class RemoteDesktopCaptureEngine : IDisposable
     private readonly MemoryStream _encodeStream = new(256 * 1024);
 
     private int _selectedMonitor;
+    private IntPtr _sharedWindowHandle;
     private int _offsetX;
     private int _offsetY;
     private int _width;
     private int _height;
     private bool _dxgiInitialized;
     private bool _disposed;
+
+    public void SetSharedWindow(IntPtr windowHandle)
+    {
+        lock (_sync)
+        {
+            if (_sharedWindowHandle != windowHandle)
+            {
+                _sharedWindowHandle = windowHandle;
+                if (windowHandle != IntPtr.Zero)
+                    CleanupDxgiLocked();
+            }
+        }
+    }
+
+    public (int OffsetX, int OffsetY, int Width, int Height) GetActiveBounds(int monitorIndex, IntPtr sharedWindowHandle)
+    {
+        if (sharedWindowHandle != IntPtr.Zero &&
+            RemoteDesktopWindowHelper.TryGetWindowBounds(sharedWindowHandle, out var rect))
+        {
+            return (rect.X, rect.Y, rect.Width, rect.Height);
+        }
+        return GetMonitorBounds(monitorIndex);
+    }
 
     public (int OffsetX, int OffsetY, int Width, int Height) GetMonitorBounds(int monitorIndex)
     {
@@ -90,6 +117,12 @@ public sealed class RemoteDesktopCaptureEngine : IDisposable
         {
             if (_disposed)
                 return default;
+
+            // 0. Single-window sharing mode (explicitly selected by the Host user)
+            if (_sharedWindowHandle != IntPtr.Zero)
+            {
+                return CaptureSharedWindowLocked(quality);
+            }
 
             // 1. Primary path: DXGI Desktop Duplication with GPU dirty rectangles
             try
@@ -231,7 +264,9 @@ public sealed class RemoteDesktopCaptureEngine : IDisposable
                     RectY: dirtyRect.Y,
                     RectWidth: dirtyRect.Width,
                     RectHeight: dirtyRect.Height,
-                    JpegBytes: jpeg);
+                    JpegBytes: jpeg,
+                    ScreenOffsetX: _offsetX,
+                    ScreenOffsetY: _offsetY);
             }
             else
             {
@@ -264,12 +299,85 @@ public sealed class RemoteDesktopCaptureEngine : IDisposable
                     RectY: 0,
                     RectWidth: _width,
                     RectHeight: _height,
-                    JpegBytes: jpeg);
+                    JpegBytes: jpeg,
+                    ScreenOffsetX: _offsetX,
+                    ScreenOffsetY: _offsetY);
             }
         }
         finally
         {
             _device.ImmediateContext.UnmapSubresource(_stagingTexture!, 0);
+        }
+    }
+
+    private CapturedDesktopRegion CaptureSharedWindowLocked(long quality)
+    {
+        if (!RemoteDesktopWindowHelper.IsWindowOpen(_sharedWindowHandle))
+        {
+            return new CapturedDesktopRegion(
+                HasFrame: false, IsKeyFrame: false, IsDirtyRegion: false,
+                DesktopWidth: 0, DesktopHeight: 0, RectX: 0, RectY: 0, RectWidth: 0, RectHeight: 0,
+                JpegBytes: Array.Empty<byte>(), SharedWindowClosed: true);
+        }
+
+        if (RemoteDesktopWindowHelper.IsWindowMinimized(_sharedWindowHandle))
+            return default; // Hold last frame cleanly while the user minimized the shared window
+
+        if (!RemoteDesktopWindowHelper.TryGetWindowBounds(_sharedWindowHandle, out var bounds))
+            return default;
+
+        int w = Math.Clamp(bounds.Width, 1, RemoteAdminTool.Shared.RemoteDesktopProtocol.MaxDesktopDimension);
+        int h = Math.Clamp(bounds.Height, 1, RemoteAdminTool.Shared.RemoteDesktopProtocol.MaxDesktopDimension);
+        _offsetX = bounds.X;
+        _offsetY = bounds.Y;
+        _width = w;
+        _height = h;
+
+        try
+        {
+            if (_fullBitmap is null || _fullBitmap.Width != w || _fullBitmap.Height != h)
+            {
+                _fullBitmap?.Dispose();
+                _fullBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            }
+
+            bool printed = false;
+            using (var g = Graphics.FromImage(_fullBitmap))
+            {
+                var hdc = g.GetHdc();
+                try
+                {
+                    printed = RemoteDesktopWindowHelper.TryPrintWindow(_sharedWindowHandle, hdc);
+                }
+                finally
+                {
+                    g.ReleaseHdc(hdc);
+                }
+
+                if (!printed)
+                {
+                    g.CopyFromScreen(bounds.X, bounds.Y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                }
+            }
+
+            var jpeg = EncodeJpegLocked(_fullBitmap, quality);
+            return new CapturedDesktopRegion(
+                HasFrame: true,
+                IsKeyFrame: true,
+                IsDirtyRegion: false,
+                DesktopWidth: w,
+                DesktopHeight: h,
+                RectX: 0,
+                RectY: 0,
+                RectWidth: w,
+                RectHeight: h,
+                JpegBytes: jpeg,
+                ScreenOffsetX: bounds.X,
+                ScreenOffsetY: bounds.Y);
+        }
+        catch
+        {
+            return default;
         }
     }
 
@@ -305,7 +413,9 @@ public sealed class RemoteDesktopCaptureEngine : IDisposable
                 RectY: 0,
                 RectWidth: w,
                 RectHeight: h,
-                JpegBytes: jpeg);
+                JpegBytes: jpeg,
+                ScreenOffsetX: ox,
+                ScreenOffsetY: oy);
         }
         catch
         {

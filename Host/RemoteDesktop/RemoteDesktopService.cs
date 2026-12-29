@@ -31,6 +31,9 @@ public sealed class RemoteDesktopService : IDisposable
         _auth = auth ?? throw new ArgumentNullException(nameof(auth));
     }
 
+    public (int OffsetX, int OffsetY, int Width, int Height) GetActiveBounds(int monitorIndex, IntPtr sharedWindowHandle) =>
+        _captureEngine.GetActiveBounds(monitorIndex, sharedWindowHandle);
+
     public (int OffsetX, int OffsetY, int Width, int Height) GetMonitorBounds(int monitorIndex) =>
         _captureEngine.GetMonitorBounds(monitorIndex);
 
@@ -42,8 +45,10 @@ public sealed class RemoteDesktopService : IDisposable
         int monitorIndex,
         int targetFps,
         int quality,
+        IntPtr sharedWindowHandle,
         Func<byte[], CancellationToken, Task> sendFrameAsync,
-        Action<string> onAuthorizationExpired)
+        Action<int, int, int, int>? onBoundsUpdated,
+        Action<string> onSessionTerminated)
     {
         lock (_sync)
         {
@@ -59,6 +64,7 @@ public sealed class RemoteDesktopService : IDisposable
             _targetFps = Math.Clamp(targetFps, RemoteDesktopProtocol.MinTargetFps, RemoteDesktopProtocol.MaxTargetFps);
             _targetQuality = Math.Clamp(quality, RemoteDesktopProtocol.MinJpegQuality, RemoteDesktopProtocol.MaxJpegQuality);
             _forceNextKeyFrame = true;
+            _captureEngine.SetSharedWindow(sharedWindowHandle);
             _captureEngine.SelectMonitor(_monitorIndex);
 
             _streamCts = new CancellationTokenSource();
@@ -72,7 +78,7 @@ public sealed class RemoteDesktopService : IDisposable
                 SingleWriter = true
             });
 
-            _captureTask = Task.Run(() => CaptureLoopAsync(sessionGuid, sessionId, frameChannel.Writer, onAuthorizationExpired, ct), ct);
+            _captureTask = Task.Run(() => CaptureLoopAsync(sessionGuid, sessionId, frameChannel.Writer, onBoundsUpdated, onSessionTerminated, ct), ct);
             _sendTask = Task.Run(() => SendLoopAsync(frameChannel.Reader, sendFrameAsync, ct), ct);
         }
     }
@@ -115,7 +121,8 @@ public sealed class RemoteDesktopService : IDisposable
         Guid sessionGuid,
         string sessionId,
         ChannelWriter<byte[]> writer,
-        Action<string> onAuthorizationExpired,
+        Action<int, int, int, int>? onBoundsUpdated,
+        Action<string> onSessionTerminated,
         CancellationToken ct)
     {
         int seq = 0;
@@ -131,7 +138,7 @@ public sealed class RemoteDesktopService : IDisposable
             {
                 if (!_auth.CanStreamFrames(sessionId, out var denyReason))
                 {
-                    onAuthorizationExpired(denyReason ?? "Remote Desktop authorization expired.");
+                    onSessionTerminated(denyReason ?? "Remote Desktop authorization expired.");
                     break;
                 }
 
@@ -144,8 +151,16 @@ public sealed class RemoteDesktopService : IDisposable
                 }
 
                 var region = _captureEngine.CaptureRegion(adaptiveQuality, forceKey);
+                if (region.SharedWindowClosed)
+                {
+                    onSessionTerminated("The shared window was closed on the Host.");
+                    break;
+                }
+
                 if (region.HasFrame && region.JpegBytes.Length > 0)
                 {
+                    onBoundsUpdated?.Invoke(region.ScreenOffsetX, region.ScreenOffsetY, region.DesktopWidth, region.DesktopHeight);
+
                     // If resolution changed mid-session, force a full keyframe immediately.
                     if ((lastWidth != 0 && (region.DesktopWidth != lastWidth || region.DesktopHeight != lastHeight)) &&
                         !region.IsKeyFrame)

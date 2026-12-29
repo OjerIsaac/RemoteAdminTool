@@ -13,12 +13,21 @@ public enum RemoteDesktopConsentDecision : byte
 }
 
 /// <summary>
-/// Abstraction over the local interactive consent prompt so the authorization state machine
-/// can be verified deterministically in automated tests without showing WinForms UI.
+/// Full result of the local interactive consent prompt, including the chosen permission level
+/// and optional single-window sharing target (IntPtr.Zero = Full Screen).
+/// </summary>
+public readonly record struct RemoteDesktopConsentResult(
+    RemoteDesktopConsentDecision Decision,
+    IntPtr SharedWindowHandle = default,
+    string? SharedWindowTitle = null
+);
+
+/// <summary>
+/// Abstraction over the local interactive consent prompt.
 /// </summary>
 public interface IRemoteDesktopConsentPrompter
 {
-    RemoteDesktopConsentDecision Prompt(
+    RemoteDesktopConsentResult Prompt(
         string operatorDisplayName,
         string operatorId,
         RemoteDesktopAccessMode requestedMode,
@@ -78,6 +87,8 @@ public sealed class RemoteDesktopAuthorizationManager
     private string? _activeOperatorDisplayName;
     private RemoteDesktopAccessMode _activeMode = RemoteDesktopAccessMode.None;
     private DateTimeOffset? _expiresAtUtc;
+    private IntPtr _sharedWindowHandle;
+    private string? _sharedWindowTitle;
 
     public RemoteDesktopAuthorizationManager(
         bool interactiveDesktopAvailable,
@@ -99,6 +110,8 @@ public sealed class RemoteDesktopAuthorizationManager
     public string? ActiveOperatorDisplayName { get { lock (_sync) return _activeOperatorDisplayName; } }
     public RemoteDesktopAccessMode ActiveMode { get { lock (_sync) return _activeMode; } }
     public DateTimeOffset? ExpiresAtUtc { get { lock (_sync) return _expiresAtUtc; } }
+    public IntPtr SharedWindowHandle { get { lock (_sync) return _sharedWindowHandle; } }
+    public string? SharedWindowTitle { get { lock (_sync) return _sharedWindowTitle; } }
     public IReadOnlyList<RemoteDesktopAuditEvent> AuditLog { get { lock (_sync) return _auditLog.ToArray(); } }
 
     /// <summary>
@@ -180,7 +193,8 @@ public sealed class RemoteDesktopAuthorizationManager
 
         // Invoke blocking interactive local prompt outside the lock so revocation/disconnect can never deadlock.
         var displayName = string.IsNullOrWhiteSpace(req.OperatorDisplayName) ? req.OperatorId : req.OperatorDisplayName;
-        var decision = _prompter.Prompt(displayName, req.OperatorId, req.RequestedMode, req.IsEscalation);
+        var consent = _prompter.Prompt(displayName, req.OperatorId, req.RequestedMode, req.IsEscalation);
+        var decision = consent.Decision;
 
         lock (_sync)
         {
@@ -236,12 +250,17 @@ public sealed class RemoteDesktopAuthorizationManager
                 _activeOperatorDisplayName = displayName;
                 _activeMode = grantedMode;
                 _expiresAtUtc = _utcNow().Add(_sessionLifetime);
+                _sharedWindowHandle = consent.SharedWindowHandle;
+                _sharedWindowTitle = consent.SharedWindowTitle;
                 _state = grantedMode == RemoteDesktopAccessMode.ViewAndControl
                     ? RemoteDesktopSessionState.ActiveViewAndControl
                     : RemoteDesktopSessionState.ActiveViewOnly;
 
+                var scopeDesc = consent.SharedWindowHandle != IntPtr.Zero
+                    ? $"Window '{consent.SharedWindowTitle}'"
+                    : "Full Screen";
                 RecordAuditLocked("Approved", _activeSessionId, _activeOperatorId, _activeMode,
-                    $"Local user approved {RemoteDesktopProtocol.FormatAccessMode(_activeMode)} for '{displayName}'.");
+                    $"Local user approved {RemoteDesktopProtocol.FormatAccessMode(_activeMode)} ({scopeDesc}) for '{displayName}'.");
 
                 return new RemoteDesktopRequestResult(true, grantedMode, _expiresAtUtc, null);
             }
@@ -346,6 +365,24 @@ public sealed class RemoteDesktopAuthorizationManager
         }
     }
 
+    /// <summary>
+    /// Host user downgrades an active VIEW_AND_CONTROL session back to VIEW_ONLY
+    /// without terminating the visual share.
+    /// </summary>
+    public bool DowngradeToViewOnly(string reason)
+    {
+        lock (_sync)
+        {
+            if (_activeMode != RemoteDesktopAccessMode.ViewAndControl || _activeSessionId is null)
+                return false;
+
+            _activeMode = RemoteDesktopAccessMode.ViewOnly;
+            _state = RemoteDesktopSessionState.ActiveViewOnly;
+            RecordAuditLocked("DowngradedByHost", _activeSessionId, _activeOperatorId, _activeMode, reason);
+            return true;
+        }
+    }
+
     /// <summary>Immediately revokes authorization (local Host Stop action).</summary>
     public string? RevokeByHost(string reason) => EndSession(reason, revokedByHost: true);
 
@@ -401,6 +438,8 @@ public sealed class RemoteDesktopAuthorizationManager
         _activeOperatorDisplayName = null;
         _activeMode = RemoteDesktopAccessMode.None;
         _expiresAtUtc = null;
+        _sharedWindowHandle = IntPtr.Zero;
+        _sharedWindowTitle = null;
         _state = newState;
     }
 

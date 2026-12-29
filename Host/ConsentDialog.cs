@@ -88,11 +88,12 @@ public static class ConsentDialog
 
     /// <summary>
     /// Explicit local interactive consent prompt for Consent-Based Remote Desktop (VNC).
-    /// Supports dual-mode authorization (VIEW_ONLY vs VIEW_AND_CONTROL) and escalation requests.
+    /// Supports dual-mode authorization (VIEW_ONLY vs VIEW_AND_CONTROL), escalation requests,
+    /// and choosing between sharing the Full Screen or a single specific open window.
     /// NEVER bypassed by silent mode, unattended mode, admin privileges, or Windows Service execution.
     /// Defaults to Deny.
     /// </summary>
-    public static RemoteDesktopConsentDecision RequestRemoteDesktopConsent(
+    public static RemoteDesktopConsentResult RequestRemoteDesktopConsent(
         string operatorDisplayName,
         string operatorId,
         RemoteDesktopAccessMode requestedMode,
@@ -100,9 +101,9 @@ public static class ConsentDialog
         bool interactiveDesktopAvailable)
     {
         if (!interactiveDesktopAvailable || !Environment.UserInteractive)
-            return RemoteDesktopConsentDecision.Deny;
+            return new RemoteDesktopConsentResult(RemoteDesktopConsentDecision.Deny);
 
-        var decision = RemoteDesktopConsentDecision.Deny;
+        var decision = new RemoteDesktopConsentResult(RemoteDesktopConsentDecision.Deny);
 
         void ShowPrompt()
         {
@@ -123,13 +124,15 @@ public static class ConsentDialog
         return decision;
     }
 
-    private static RemoteDesktopConsentDecision ShowRemoteDesktopDialog(
+    private static RemoteDesktopConsentResult ShowRemoteDesktopDialog(
         string operatorDisplayName,
         string operatorId,
         RemoteDesktopAccessMode requestedMode,
         bool isEscalation)
     {
-        var result = RemoteDesktopConsentDecision.Deny;
+        var decision = RemoteDesktopConsentDecision.Deny;
+        IntPtr chosenWindow = IntPtr.Zero;
+        string? chosenTitle = null;
 
         using var dialog = new Form
         {
@@ -142,7 +145,7 @@ public static class ConsentDialog
             MinimizeBox = false,
             MaximizeBox = false,
             ShowInTaskbar = true,
-            ClientSize = new Size(490, isEscalation ? 235 : 250),
+            ClientSize = new Size(510, isEscalation ? 235 : 310),
             BackColor = Color.FromArgb(30, 30, 46),
             ForeColor = Color.FromArgb(205, 214, 244)
         };
@@ -161,24 +164,74 @@ public static class ConsentDialog
         };
 
         var modeText = requestedMode == RemoteDesktopAccessMode.ViewAndControl
-            ? "VIEW & CONTROL (View desktop + control mouse & keyboard)"
-            : "VIEW ONLY (Watch desktop only; mouse & keyboard blocked)";
+            ? "VIEW & CONTROL (View + control mouse & keyboard)"
+            : "VIEW ONLY (Watch only; mouse & keyboard blocked)";
 
         var body = new Label
         {
             Text = isEscalation
                 ? $"Operator: {operatorDisplayName} ({operatorId})\n\n" +
-                  "This operator is currently viewing your desktop (VIEW ONLY) and is requesting\n" +
+                  "This operator is currently in VIEW ONLY mode and is requesting\n" +
                   "permission to control your mouse and keyboard (VIEW & CONTROL).\n\n" +
                   "Choosing Deny keeps your session in VIEW ONLY mode."
                 : $"Operator: {operatorDisplayName} ({operatorId})\n" +
                   $"Requested Mode: {modeText}\n\n" +
-                  "A visible Remote Desktop banner will stay on screen while active.\n" +
-                  "You can click 'Stop Remote Desktop' at any time to disconnect immediately.",
+                  "A minimizable Remote Desktop Session window will remain open while active.\n" +
+                  "Close that window (X) at any time to revoke access immediately.",
             Font = new Font("Segoe UI", 9.5f),
             Location = new Point(18, 46),
-            Size = new Size(454, 128)
+            Size = new Size(474, isEscalation ? 124 : 112)
         };
+
+        ComboBox? scopeCombo = null;
+        if (!isEscalation)
+        {
+            var scopeLabel = new Label
+            {
+                Text = "What to Share (Full Screen or a Single Window):",
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(137, 180, 250),
+                Location = new Point(18, 164),
+                AutoSize = true
+            };
+
+            scopeCombo = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(18, 186),
+                Size = new Size(474, 26),
+                BackColor = Color.FromArgb(49, 50, 68),
+                ForeColor = Color.FromArgb(205, 214, 244),
+                Font = new Font("Segoe UI", 9.5f)
+            };
+
+            scopeCombo.Items.Add(new ShareableWindowInfo(IntPtr.Zero, "Full Screen (Entire Desktop)", Rectangle.Empty));
+            foreach (var win in RemoteDesktopWindowHelper.EnumerateShareableWindows())
+                scopeCombo.Items.Add(win);
+            scopeCombo.SelectedIndex = 0;
+
+            var scopeHint = new Label
+            {
+                Text = "Tip: Picking a single window keeps the rest of your screen private from the Viewer.",
+                Font = new Font("Segoe UI", 8f),
+                ForeColor = Color.FromArgb(108, 112, 134),
+                Location = new Point(18, 218),
+                Size = new Size(474, 20)
+            };
+
+            dialog.Controls.Add(scopeLabel);
+            dialog.Controls.Add(scopeCombo);
+            dialog.Controls.Add(scopeHint);
+        }
+
+        void CaptureSelectedScope()
+        {
+            if (scopeCombo?.SelectedItem is ShareableWindowInfo selected && selected.Handle != IntPtr.Zero)
+            {
+                chosenWindow = selected.Handle;
+                chosenTitle = selected.Title;
+            }
+        }
 
         var buttonPanel = new FlowLayoutPanel
         {
@@ -203,7 +256,7 @@ public static class ConsentDialog
         denyBtn.FlatAppearance.BorderSize = 0;
         denyBtn.Click += (_, _) =>
         {
-            result = RemoteDesktopConsentDecision.Deny;
+            decision = RemoteDesktopConsentDecision.Deny;
             dialog.Close();
         };
 
@@ -225,7 +278,8 @@ public static class ConsentDialog
             viewOnlyBtn.FlatAppearance.BorderSize = 0;
             viewOnlyBtn.Click += (_, _) =>
             {
-                result = RemoteDesktopConsentDecision.AllowViewOnly;
+                CaptureSelectedScope();
+                decision = RemoteDesktopConsentDecision.AllowViewOnly;
                 dialog.Close();
             };
             buttonPanel.Controls.Add(viewOnlyBtn);
@@ -247,7 +301,8 @@ public static class ConsentDialog
             controlBtn.FlatAppearance.BorderSize = 0;
             controlBtn.Click += (_, _) =>
             {
-                result = RemoteDesktopConsentDecision.AllowViewAndControl;
+                CaptureSelectedScope();
+                decision = RemoteDesktopConsentDecision.AllowViewAndControl;
                 dialog.Close();
             };
             buttonPanel.Controls.Add(controlBtn);
@@ -265,7 +320,7 @@ public static class ConsentDialog
         };
 
         dialog.ShowDialog();
-        return result;
+        return new RemoteDesktopConsentResult(decision, chosenWindow, chosenTitle);
     }
 
     private static DialogResult ShowDialog()

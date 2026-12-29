@@ -13,12 +13,15 @@ public sealed class TrayApplicationContext : ApplicationContext
 {
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _stopCameraItem;
+    private readonly ToolStripMenuItem _showRemoteDesktopWindowItem;
     private readonly ToolStripMenuItem _stopRemoteDesktopItem;
     private readonly SynchronizationContext? _uiSyncContext;
     private RemoteDesktopBannerForm? _remoteDesktopBanner;
+    private bool _remoteDesktopWasActive;
 
     public event EventHandler? StopCameraRequested;
     public event EventHandler? StopRemoteDesktopRequested;
+    public event EventHandler? DowngradeRemoteDesktopToViewOnlyRequested;
 
     public TrayApplicationContext()
     {
@@ -32,6 +35,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         var menu = new ContextMenuStrip();
+        _showRemoteDesktopWindowItem = new ToolStripMenuItem("Show Remote Desktop Window") { Enabled = false };
+        _showRemoteDesktopWindowItem.Click += (_, _) => ShowRemoteDesktopWindow();
+        menu.Items.Add(_showRemoteDesktopWindowItem);
+
         _stopRemoteDesktopItem = new ToolStripMenuItem("Stop Remote Desktop") { Enabled = false };
         _stopRemoteDesktopItem.Click += (_, _) => StopRemoteDesktopRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_stopRemoteDesktopItem);
@@ -63,11 +70,15 @@ public sealed class TrayApplicationContext : ApplicationContext
         });
     }
 
-    public void SetRemoteDesktopState(RemoteDesktopAccessMode mode, string? operatorDisplayName)
+    public void SetRemoteDesktopState(RemoteDesktopAccessMode mode, string? operatorDisplayName, string? sharedWindowTitle = null)
     {
         RunOnUi(() =>
         {
             bool active = mode != RemoteDesktopAccessMode.None;
+            bool isFreshSession = active && !_remoteDesktopWasActive;
+            _remoteDesktopWasActive = active;
+
+            _showRemoteDesktopWindowItem.Enabled = active;
             _stopRemoteDesktopItem.Enabled = active;
 
             if (active)
@@ -77,9 +88,11 @@ public sealed class TrayApplicationContext : ApplicationContext
                     _remoteDesktopBanner = new RemoteDesktopBannerForm();
                     _remoteDesktopBanner.StopRequested += (_, _) =>
                         StopRemoteDesktopRequested?.Invoke(this, EventArgs.Empty);
+                    _remoteDesktopBanner.DowngradeToViewOnlyRequested += (_, _) =>
+                        DowngradeRemoteDesktopToViewOnlyRequested?.Invoke(this, EventArgs.Empty);
                 }
 
-                _remoteDesktopBanner.UpdateSession(mode, operatorDisplayName);
+                _remoteDesktopBanner.UpdateSession(mode, operatorDisplayName, sharedWindowTitle, resetTimer: isFreshSession);
                 if (!_remoteDesktopBanner.Visible)
                     _remoteDesktopBanner.Show();
 
@@ -91,10 +104,23 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 if (_remoteDesktopBanner is not null && !_remoteDesktopBanner.IsDisposed)
                 {
-                    _remoteDesktopBanner.Hide();
+                    _remoteDesktopBanner.HideForInactiveSession();
                 }
                 SetStatus("viewer connected");
             }
+        });
+    }
+
+    private void ShowRemoteDesktopWindow()
+    {
+        RunOnUi(() =>
+        {
+            if (_remoteDesktopBanner is null || _remoteDesktopBanner.IsDisposed) return;
+            if (_remoteDesktopBanner.WindowState == FormWindowState.Minimized)
+                _remoteDesktopBanner.WindowState = FormWindowState.Normal;
+            if (!_remoteDesktopBanner.Visible)
+                _remoteDesktopBanner.Show();
+            _remoteDesktopBanner.Activate();
         });
     }
 

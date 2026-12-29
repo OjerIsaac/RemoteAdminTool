@@ -150,10 +150,12 @@ try
 
         agent.RemoteDesktopStateChanged += (_, state) =>
         {
-            trayContext.SetRemoteDesktopState(state.Mode, state.OperatorDisplayName);
+            trayContext.SetRemoteDesktopState(state.Mode, state.OperatorDisplayName, state.SharedWindowTitle);
         };
         trayContext.StopRemoteDesktopRequested += (_, _) =>
             agent.RevokeRemoteDesktop("Stopped by local user on Host.");
+        trayContext.DowngradeRemoteDesktopToViewOnlyRequested += (_, _) =>
+            agent.DowngradeRemoteDesktopToViewOnly("Local user switched Remote Desktop to VIEW ONLY.");
 
         agent.ConnectionStateChanged += (_, status) =>
         {
