@@ -46,6 +46,7 @@ public enum MessageType : byte
     ResumeTenant = 75,          // SuperAdmin -> Relay: re-activate a suspended tenant
     RotateAdminToken = 76,      // SuperAdmin -> Relay: rotate a tenant's AdminToken and kick old sessions
     UpdateTenantMaxHosts = 77,  // SuperAdmin -> Relay: update a tenant's MaxHosts seat limit
+    SetHostVisibility = 78,     // SuperAdmin -> Relay: hide/reassign host from sub-admin (Super Admin only) or restore
 
     // ---- Remote Console (PowerShell) ----
     ShellInput  = 80,           // Viewer -> Host: a line of text to send to the shell's stdin
@@ -131,7 +132,9 @@ public record class HostInfoMessage(
     string OsVersion,
     bool IsOnline,
     DateTime LastSeen,
-    string TenantId     // included so super admin can see which tenant owns the host
+    string TenantId,                // included so super admin can see which tenant owns the host
+    string TenantName = "",         // human-readable sub-admin display name (for super admin)
+    bool HiddenFromSubAdmin = false // true when super admin has reassigned/hidden this node from its sub-admin
 )
 {
     /// <summary>First 8 chars of MachineId - shown in node card as a short unique fingerprint.</summary>
@@ -158,7 +161,13 @@ public readonly record struct DisconnectFromHostMessage(string MachineId);
 
 public readonly record struct HostOfflineMessage(string MachineId, string MachineName);
 
-public readonly record struct HostOnlineMessage(string MachineId, string MachineName, string TenantId);
+public readonly record struct HostOnlineMessage(
+    string MachineId,
+    string MachineName,
+    string TenantId,
+    string TenantName = "",
+    bool HiddenFromSubAdmin = false
+);
 
 /// <summary>
 /// Sent by a viewer (sub-admin or super admin) to authenticate with the relay.
@@ -268,6 +277,7 @@ public readonly record struct SuspendTenantMessage(string TenantId);
 public readonly record struct ResumeTenantMessage(string TenantId);
 public readonly record struct RotateAdminTokenMessage(string TenantId);
 public readonly record struct UpdateTenantMaxHostsMessage(string TenantId, int MaxHosts);
+public readonly record struct SetHostVisibilityMessage(string TenantId, string MachineId, bool HiddenFromSubAdmin);
 
 // ---- Remote Console messages ----
 

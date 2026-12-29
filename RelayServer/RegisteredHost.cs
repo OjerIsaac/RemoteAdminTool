@@ -47,4 +47,10 @@ public sealed class RegisteredHost
     /// If false, this machine is blocked from reconnecting (manual ban).
     /// </summary>
     public bool IsAllowed { get; set; } = true;
+
+    /// <summary>
+    /// If true, the Super Admin has taken over / hidden this node from its Sub-Admin.
+    /// Only the Super Admin can see and connect to it; the Sub-Admin cannot see or control it.
+    /// </summary>
+    public bool HiddenFromSubAdmin { get; set; } = false;
 }

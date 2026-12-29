@@ -10,8 +10,8 @@ Keep it open whenever you are operating the software.
 Use this section when pitching, demoing, or explaining what **RemoteAdminTool** does to clients and Sub-Admins.
 
 ### 1. Multi-Tenant SaaS RMM Architecture (FleetDeck-Style)
-- **Super Admin (Platform Owner)**: Global visibility over **all Sub-Admins** and **every Host machine** across the entire platform. Can create Sub-Admins, set subscription **Seat Limits (`MaxHosts`)**, **Rotate Admin Tokens** in 1 click, and **Suspend/Kick** unpaid Sub-Admins instantly while still keeping full access to all deployed Hosts.
-- **Sub-Admins (Your Paying Clients)**: Each Sub-Admin logs into `Viewer.exe` with their own `AdminToken` and sees **only their own fleet of Host machines** (100% isolated from other Sub-Admins).
+- **Super Admin (Platform Owner)**: Global visibility over **all Sub-Admins** and **every Host machine** across the entire platform. Can create Sub-Admins, set subscription **Seat Limits (`MaxHosts`)**, **Rotate Admin Tokens** in 1 click, **Suspend/Kick** unpaid Sub-Admins instantly, and **Take Over / Hide** individual nodes away from a Sub-Admin (exclusively visible to Super Admin, with 1-click **Restore** anytime and zero `Host.exe` rebuild).
+- **Sub-Admins (Your Paying Clients)**: Each Sub-Admin logs into `Viewer.exe` with their own `AdminToken` and sees **only their own visible Host machines** (100% isolated from other Sub-Admins and Super-Admin-only nodes).
 - **NAT-Traversing Cloud Relay**: Hosts and Viewers connect outbound over encrypted WebSockets (`wss://`) through your 24/7 cloud Relay Server. Zero port-forwarding or firewall setup is ever needed on client networks.
 
 ### 2. Zero-Friction Single-File Deployment & Watchdog Persistence
@@ -26,12 +26,16 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
   - **Automatic Persistence on Reboot**: Starts automatically on Windows boot/logon.
   - **Permanent Stop Command**: Both Super Admin and Sub-Admins can decommission or permanently stop a host in 1 click using the **`🛑 Stop Host`** button or the `stop-host` terminal command, cleanly removing the watchdog task.
 
-### 3. Persistent Managed Nodes List & Real-Time Status Badges
+### 3. Persistent Managed Nodes List, Super Admin Controls & Pagination
 - Every machine that registers under a tenant is permanently saved in PostgreSQL and stays visible in the **Managed Nodes** sidebar even when powered off:
   - 🔵 **`Connected`**: Currently in an active remote session.
   - 🟡 **`Disconnected`**: Session was ended by the admin (`End Session`); the Host remains online and ready to reconnect in 1 click.
   - 🟢 **`Online`**: Host PC is online on the Relay and idle/ready.
   - 🔴 **`Offline`**: Host PC is turned off or offline (displays `Last seen <date/time>`).
+- **Tenant Ownership Badge (Super Admin)**: Every node card displays which Sub-Admin tenant owns it (`🏢 <Sub-Admin Name>`), or `🔒 Super Admin Only (<Sub-Admin Name>)` when taken over. On the **Tenants** tab, click **`Nodes`** next to any Sub-Admin to jump straight to that Sub-Admin's filtered nodes.
+- **Take Over / Restore (Super Admin Only)**: Click **`Take Over`** on any Sub-Admin's node to immediately remove it from that Sub-Admin's Viewer (and terminate any active Sub-Admin session on it). Only you (Super Admin) see and control it — click **`Restore to Sub-Admin`** anytime to make it visible to them again. Persisted in PostgreSQL; no `Host.exe` rebuild needed.
+- **Hide / Show From My Sight (Super Admin Only)**: Click **`👁 Hide`** on any node card to tuck it out of sight in your own Viewer without affecting Sub-Admins (persisted locally). Use the **`Show All Hidden (N)`** button or the **`👁 Hidden From My Sight`** filter dropdown to restore all or selectively unhide individual nodes.
+- **Search & Pagination (Super Admin & Sub-Admins)**: Both the **Nodes** tab and **Tenants** tab include live search, a page-size selector (`10`, `25`, `50`, or `All`), and `◀ / ▶` page controls so large fleets stay fast and organized.
 
 ### 4. Remote Administration Tools (Inside a Session)
 - **Live Desktop Screen & Remote Control (`Screen` Tab)**:
@@ -51,6 +55,11 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
 - **Live Performance & Process Manager (`Monitor` Tab)**:
   - Real-time streaming of CPU usage (overall + per-core), RAM usage, Disk Read/Write MB/s, Network Sent/Received MB/s, per-volume storage bars, and **Top Running Processes** with a **Terminate Process (`Kill PID`)** button.
   - Deep hardware inventory (Motherboard, BIOS, physical RAM sticks, GPU, physical disks, and network adapters).
+- **Consented Live Camera & Instant Snapshot (`Camera` Tab)**:
+  - Discovers attached Windows webcams and supported resolutions/formats via built-in Windows DirectShow (with automatic `RGB24` fallback across HP, Dell, Lenovo, Surface, and USB webcams).
+  - **Strict Local User Consent**: Clicking **`Start Stream`** displays a clear local approval prompt on the Host desktop (never bypassed by unattended settings, and denied in headless Windows Service mode). While active, the Host tray shows a visible indicator with a local **`Stop Camera Access`** kill-switch.
+  - **Instant `Save Snapshot`**: While live streaming, click **`Save Snapshot`** to instantly freeze and save the current live frame as a `.jpg` file on your PC (zero network lag or timeout).
+  - **Clean `Stop` → `Start` Cycle**: Clicking **`Stop`** cleanly releases the camera and revokes authorization without disconnecting the session; clicking **`Start Stream`** again immediately requests fresh local approval.
 
 ### 5. Enterprise Security & Silent Auto-Updates
 - **Compile-Time Byte Obfuscation**: Every build encrypts `RelayUrl`, `LicenseKeyHash`, and `HostToken` with a random 32-byte XOR key so no plaintext URLs or tokens appear in `strings` or decompilers.
@@ -129,6 +138,7 @@ Click the red **Logout** button in the top-left bar at any time to disconnect cl
 | **Files** | Full File Explorer for the remote machine. Includes Quick Access buttons (`All Drives`, `C:\`, `Desktop`, `Downloads`, `Documents`, `Temp`), clickable breadcrumb path bar, and buttons to **Upload**, **Download**, and **Delete** files. |
 | **Device** | Machine info - CPU, RAM, OS version, uptime, IP addresses, disk space. Loaded automatically when a session starts. |
 | **Monitor** | Live CPU, RAM, disk, network stats and top running processes with a **`Kill PID`** button. |
+| **Camera** | Consented live webcam preview (`Start Stream`, `Stop`, instant `Save Snapshot` to `.jpg`). Requires explicit local user approval on the Host each time a stream starts, with an active tray indicator and local stop button on the Host. |
 
 ### Session Toolbar Controls
 
@@ -211,7 +221,7 @@ Choose either method:
    - **Files Tab:** Browse your local directories, test file upload, download, and delete.
    - **Device Tab:** Verify hardware specs, IP addresses, and uptime.
    - **Monitor Tab:** View live CPU, RAM, and process stats.
-   - **Silent Mode:** Check the **Silent** box in the top bar before connecting to test bypassing the user consent dialog.
+   - **Camera Tab:** Click **Refresh** to list cameras, **Start Stream** to test the local Host consent prompt and live preview, **Save Snapshot** to save a `.jpg`, and **Stop** to release the camera cleanly.
 
 ---
 

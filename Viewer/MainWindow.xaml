@@ -254,6 +254,73 @@
                                 Style="{StaticResource SidebarButton}"
                                 Padding="6,2" Margin="0"/>
                     </DockPanel>
+
+                    <!-- Search + Super Admin tenant/visibility filter -->
+                    <StackPanel DockPanel.Dock="Top" Margin="10,0,10,6">
+                        <Grid Margin="0,0,0,4">
+                            <TextBox x:Name="NodeSearchBox"
+                                     Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                     CaretBrush="#cdd6f4" Padding="6,4" FontSize="11"
+                                     TextChanged="NodeFilter_Changed"/>
+                            <TextBlock Text="Search nodes..." Foreground="#6c7086" FontSize="11"
+                                       Margin="8,5,0,0" IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=NodeSearchBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+
+                        <StackPanel x:Name="SuperAdminNodeFilters" Visibility="Collapsed">
+                            <ComboBox x:Name="NodeTenantFilterCombo"
+                                      FontSize="11" Margin="0,0,0,4"
+                                      SelectionChanged="NodeTenantFilterCombo_SelectionChanged"/>
+                            <Button x:Name="UnhideAllNodesBtn" Content="Show All Hidden (0)"
+                                    Click="UnhideAllNodesBtn_Click"
+                                    Visibility="Collapsed"
+                                    Style="{StaticResource SidebarButton}"
+                                    Background="#313244" Foreground="#f9e2af"
+                                    Padding="8,3" Margin="0,0,0,2" FontSize="10"
+                                    HorizontalAlignment="Stretch"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Nodes Pagination Bar -->
+                    <Border x:Name="NodePaginationBar" DockPanel.Dock="Bottom"
+                            Background="#1e1e2e" BorderBrush="#313244" BorderThickness="0,1,0,0"
+                            Padding="8,5">
+                        <DockPanel>
+                            <ComboBox x:Name="NodePageSizeCombo" DockPanel.Dock="Right"
+                                      Width="54" FontSize="10" Padding="4,2"
+                                      SelectionChanged="NodePageSizeCombo_SelectionChanged"
+                                      ToolTip="Nodes per page">
+                                <ComboBoxItem Content="10" IsSelected="True"/>
+                                <ComboBoxItem Content="25"/>
+                                <ComboBoxItem Content="50"/>
+                                <ComboBoxItem Content="All"/>
+                            </ComboBox>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="NodePrevPageBtn" Content="◀"
+                                        Click="NodePrevPageBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Padding="6,2" Margin="0,0,4,0" FontSize="10"/>
+                                <TextBlock x:Name="NodePageInfoText" Text="0 nodes"
+                                           Foreground="#a6adc8" FontSize="10"
+                                           VerticalAlignment="Center" Margin="2,0,4,0"/>
+                                <Button x:Name="NodeNextPageBtn" Content="▶"
+                                        Click="NodeNextPageBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Padding="6,2" Margin="0" FontSize="10"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
                     <ListBox x:Name="NodeList" Background="Transparent" BorderThickness="0"
                              Margin="8,0" SelectionChanged="NodeList_SelectionChanged"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -286,12 +353,32 @@
                                             <Run Text="ID: "/><Run Text="{Binding ShortId, Mode=OneWay}" Foreground="#585b70"/>
                                             <Run Text="{Binding LastSeenText, Mode=OneWay}" Foreground="#6c7086"/>
                                         </TextBlock>
-                                        <!-- Tenant label (super admin only) -->
-                                        <TextBlock x:Name="TenantLabel" FontSize="9" Foreground="#89b4fa"
-                                                   Margin="0,2,0,0" Visibility="Collapsed">
-                                            <Run Text="Tenant: "/>
-                                            <Run Text="{Binding TenantId, Mode=OneWay}"/>
-                                        </TextBlock>
+                                        <!-- Super Admin ownership + Take Over / Local Hide controls -->
+                                        <StackPanel Margin="0,4,0,0"
+                                                    Visibility="{Binding SuperAdminControlsVisibility, Mode=OneWay}">
+                                            <TextBlock Text="{Binding OwnerBadgeText, Mode=OneWay}"
+                                                       Foreground="{Binding OwnerBadgeColor, Mode=OneWay}"
+                                                       FontSize="10" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
+                                            <WrapPanel Orientation="Horizontal"
+                                                       PreviewMouseLeftButtonDown="NodeCardAction_PreviewMouseDown">
+                                                <Button Content="{Binding ReassignButtonText, Mode=OneWay}"
+                                                        Tag="{Binding}"
+                                                        Click="ToggleNodeSubAdminVisibility_Click"
+                                                        Background="{Binding ReassignButtonBg, Mode=OneWay}"
+                                                        Foreground="#1e1e2e" FontWeight="SemiBold"
+                                                        Style="{StaticResource SidebarButton}"
+                                                        Padding="7,2" Margin="0,0,5,0" FontSize="9"
+                                                        ToolTip="Hide this node from its Sub-Admin (Super Admin Only) or restore visibility"/>
+                                                <Button Content="{Binding LocalHideButtonText, Mode=OneWay}"
+                                                        Tag="{Binding}"
+                                                        Click="ToggleNodeLocalHide_Click"
+                                                        Background="#45475a" Foreground="#cdd6f4"
+                                                        Style="{StaticResource SidebarButton}"
+                                                        Padding="7,2" Margin="0" FontSize="9"
+                                                        ToolTip="Hide/unhide this node locally from your Super Admin list"/>
+                                            </WrapPanel>
+                                        </StackPanel>
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
@@ -311,44 +398,105 @@
                                 Background="#a6e3a1" Foreground="#1e1e2e" FontWeight="SemiBold"
                                 Padding="8,4" Margin="0" FontSize="11"/>
                     </DockPanel>
+
+                    <!-- Tenant search box -->
+                    <Grid DockPanel.Dock="Top" Margin="10,0,10,6">
+                        <TextBox x:Name="TenantSearchBox"
+                                 Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                 CaretBrush="#cdd6f4" Padding="6,4" FontSize="11"
+                                 TextChanged="TenantFilter_Changed"/>
+                        <TextBlock Text="Search sub-admins..." Foreground="#6c7086" FontSize="11"
+                                   Margin="8,5,0,0" IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=TenantSearchBox}" Value="">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+
+                    <!-- Tenants Pagination Bar -->
+                    <Border x:Name="TenantPaginationBar" DockPanel.Dock="Bottom"
+                            Background="#1e1e2e" BorderBrush="#313244" BorderThickness="0,1,0,0"
+                            Padding="8,5">
+                        <DockPanel>
+                            <ComboBox x:Name="TenantPageSizeCombo" DockPanel.Dock="Right"
+                                      Width="54" FontSize="10" Padding="4,2"
+                                      SelectionChanged="TenantPageSizeCombo_SelectionChanged"
+                                      ToolTip="Tenants per page">
+                                <ComboBoxItem Content="10" IsSelected="True"/>
+                                <ComboBoxItem Content="25"/>
+                                <ComboBoxItem Content="50"/>
+                                <ComboBoxItem Content="All"/>
+                            </ComboBox>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="TenantPrevPageBtn" Content="◀"
+                                        Click="TenantPrevPageBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Padding="6,2" Margin="0,0,4,0" FontSize="10"/>
+                                <TextBlock x:Name="TenantPageInfoText" Text="0 tenants"
+                                           Foreground="#a6adc8" FontSize="10"
+                                           VerticalAlignment="Center" Margin="2,0,4,0"/>
+                                <Button x:Name="TenantNextPageBtn" Content="▶"
+                                        Click="TenantNextPageBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Padding="6,2" Margin="0" FontSize="10"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
                     <ListBox x:Name="TenantList" Background="Transparent" BorderThickness="0"
                              Margin="8,0" SelectionChanged="TenantList_SelectionChanged"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Border Background="#313244" CornerRadius="6" Padding="10,8" Margin="2">
-                                    <DockPanel>
-                                        <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Orientation="Horizontal">
-                                            <Button Content="Details"
-                                                    Tag="{Binding}"
-                                                    Click="ViewTenantDetails_Click"
-                                                    Style="{StaticResource SidebarButton}"
-                                                    Background="#89b4fa" Foreground="#1e1e2e"
-                                                    Padding="6,2" Margin="0,0,4,0" FontSize="10"/>
-                                            <Button Tag="{Binding TenantId}"
-                                                    Click="SuspendTenantButton_Click"
-                                                    Padding="6,2" Margin="0" FontSize="10">
-                                                <Button.Style>
-                                                    <Style TargetType="Button" BasedOn="{StaticResource SidebarButton}">
-                                                        <Setter Property="Content" Value="Suspend"/>
-                                                        <Setter Property="Background" Value="#f38ba8"/>
-                                                        <Setter Property="Foreground" Value="#1e1e2e"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsActive}" Value="False">
-                                                                <Setter Property="Content" Value="Resume"/>
-                                                                <Setter Property="Background" Value="#a6e3a1"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                            </Button>
-                                        </StackPanel>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding DisplayName}" FontSize="13"
-                                                       FontWeight="SemiBold" Foreground="#cdd6f4"/>
-                                            <TextBlock FontSize="10" Foreground="#6c7086" Margin="0,2,0,0"
-                                                       Text="{Binding NodesSummary, Mode=OneWay}"/>
-                                            <TextBlock FontSize="9" Margin="0,2,0,0"
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding DisplayName}" FontSize="13"
+                                                   FontWeight="SemiBold" Foreground="#cdd6f4"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock FontSize="10" Foreground="#6c7086" Margin="0,2,0,0"
+                                                   Text="{Binding NodesSummary, Mode=OneWay}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <DockPanel Margin="0,4,0,0">
+                                            <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Orientation="Horizontal">
+                                                <Button Content="Nodes"
+                                                        Tag="{Binding}"
+                                                        Click="ViewTenantNodes_Click"
+                                                        Style="{StaticResource SidebarButton}"
+                                                        Background="#cba6f7" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                                        Padding="6,2" Margin="0,0,4,0" FontSize="10"
+                                                        ToolTip="View nodes belonging to this Sub-Admin"/>
+                                                <Button Content="Details"
+                                                        Tag="{Binding}"
+                                                        Click="ViewTenantDetails_Click"
+                                                        Style="{StaticResource SidebarButton}"
+                                                        Background="#89b4fa" Foreground="#1e1e2e"
+                                                        Padding="6,2" Margin="0,0,4,0" FontSize="10"/>
+                                                <Button Tag="{Binding TenantId}"
+                                                        Click="SuspendTenantButton_Click"
+                                                        Padding="6,2" Margin="0" FontSize="10">
+                                                    <Button.Style>
+                                                        <Style TargetType="Button" BasedOn="{StaticResource SidebarButton}">
+                                                            <Setter Property="Content" Value="Suspend"/>
+                                                            <Setter Property="Background" Value="#f38ba8"/>
+                                                            <Setter Property="Foreground" Value="#1e1e2e"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsActive}" Value="False">
+                                                                    <Setter Property="Content" Value="Resume"/>
+                                                                    <Setter Property="Background" Value="#a6e3a1"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Button.Style>
+                                                </Button>
+                                            </StackPanel>
+                                            <TextBlock FontSize="9" VerticalAlignment="Center"
                                                        Text="{Binding StatusLabel, Mode=OneWay}">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
@@ -361,8 +509,8 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                        </StackPanel>
-                                    </DockPanel>
+                                        </DockPanel>
+                                    </StackPanel>
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

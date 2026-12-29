@@ -336,6 +336,20 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
    - Real-time CPU, RAM, Disk Read/Write, and Network activity charts.
    - Top Running Processes table with a "Kill PID" button to terminate misbehaving tasks.
 
+6. CAMERA (Consented Live Camera & Instant Snapshot)
+   - Click "Refresh" to discover available Windows webcams and formats on the remote PC.
+   - Click "Start Stream" to request live video. For privacy, the local user on the Host PC
+     must explicitly click "Yes" on the on-screen permission prompt before video starts.
+   - While live streaming, click "Save Snapshot" to instantly save the current frame as a .jpg.
+   - Click "Stop" anytime to release the camera and revoke authorization without disconnecting.
+     (The local user on the Host can also stop camera access anytime from the system tray.)
+
+7. MANAGED NODES SEARCH & PAGINATION
+   - Use the search box at the top of the Managed Nodes sidebar to filter machines by name,
+     ID, or OS version.
+   - Use the pagination bar at the bottom (10 / 25 / 50 / All per page, Prev / Next) to browse
+     large fleets smoothly.
+
 RELIABILITY, PERSISTENCE & CLEAN FOOTPRINT:
 --------------------------------------------------------------------------------
 - Zero File Logs on Disk: Host.exe never creates a "logs/" folder or writes temporary log junk on host PCs or servers.

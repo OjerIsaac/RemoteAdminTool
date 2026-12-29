@@ -113,6 +113,8 @@ public sealed class ConnectionHub
             .FirstOrDefaultAsync(h => h.TenantId == tenant.TenantId
                                    && h.MachineId == register.MachineId, ct);
 
+        bool hiddenFromSubAdmin = false;
+
         if (knownHost is null)
         {
             // New machine - check seat limit before allowing it
@@ -135,13 +137,14 @@ public sealed class ConnectionHub
             // Register new machine in DB
             db.RegisteredHosts.Add(new RegisteredHost
             {
-                TenantId    = tenant.TenantId,
-                MachineId   = register.MachineId,
-                MachineName = register.MachineName,
-                OsVersion   = register.OsVersion,
-                FirstSeenAt = DateTime.UtcNow,
-                LastSeenAt  = DateTime.UtcNow,
-                IsAllowed   = true
+                TenantId           = tenant.TenantId,
+                MachineId          = register.MachineId,
+                MachineName        = register.MachineName,
+                OsVersion          = register.OsVersion,
+                FirstSeenAt        = DateTime.UtcNow,
+                LastSeenAt         = DateTime.UtcNow,
+                IsAllowed          = true,
+                HiddenFromSubAdmin = false
             });
             await db.SaveChangesAsync(ct);
             Console.WriteLine($"[Hub] New machine registered: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
@@ -158,6 +161,8 @@ public sealed class ConnectionHub
                 return;
             }
 
+            hiddenFromSubAdmin = knownHost.HiddenFromSubAdmin;
+
             // Update last seen & OS version
             knownHost.LastSeenAt  = DateTime.UtcNow;
             knownHost.MachineName = register.MachineName; // name may change if user renamed PC
@@ -172,6 +177,7 @@ public sealed class ConnectionHub
             MachineName = register.MachineName,
             OsVersion = register.OsVersion,
             TenantId = tenant.TenantId,
+            HiddenFromSubAdmin = hiddenFromSubAdmin,
             WebSocket = ws,
             Stream = stream,
             ConnectedAt = DateTime.UtcNow
@@ -405,6 +411,11 @@ public sealed class ConnectionHub
                     await SendTenantListAsync(admin, ct);
                     break;
 
+                case MessageType.SetHostVisibility when admin.IsSuperAdmin:
+                    var vis = JsonSerializer.Deserialize<SetHostVisibilityMessage>(payload);
+                    await HandleSetHostVisibilityAsync(admin, vis, ct);
+                    break;
+
                 default:
                     // Forward input events to host during active session
                     if (_activeSessions.TryGetValue(admin.TenantId, out var activeSession))
@@ -473,9 +484,10 @@ public sealed class ConnectionHub
             _tenantHosts.TryGetValue(admin.TenantId, out hosts);
         }
 
-        if (hosts is null || !hosts.TryGetValue(machineId, out var host))
+        if (hosts is null || !hosts.TryGetValue(machineId, out var host) ||
+            (!admin.IsSuperAdmin && host.HiddenFromSubAdmin))
         {
-            Console.WriteLine($"[Hub] Session request for unknown host: {machineId}");
+            Console.WriteLine($"[Hub] Session request for unknown/hidden host: {machineId}");
             var offlineMsg = new HostOfflineMessage(machineId, machineId);
             await MessageFraming.WriteFrameAsync(admin.Stream, MessageType.HostOffline,
                 JsonSerializer.SerializeToUtf8Bytes(offlineMsg), ct);
@@ -514,9 +526,11 @@ public sealed class ConnectionHub
 
     private async Task SendHostListAsync(ConnectedAdmin admin, CancellationToken ct)
     {
+        var allTenants = await _tenantStore.GetAllAsync();
+        var tenantNames = allTenants.ToDictionary(t => t.TenantId, t => t.DisplayName, StringComparer.Ordinal);
+
         if (!admin.IsSuperAdmin)
         {
-            var allTenants = await _tenantStore.GetAllAsync();
             var tenant = allTenants.FirstOrDefault(t => t.TenantId == admin.TenantId);
             if (tenant is null || !tenant.IsActive)
             {
@@ -528,7 +542,7 @@ public sealed class ConnectionHub
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var query = db.RegisteredHosts.AsNoTracking().Where(h => h.IsAllowed);
         if (!admin.IsSuperAdmin)
-            query = query.Where(h => h.TenantId == admin.TenantId);
+            query = query.Where(h => h.TenantId == admin.TenantId && !h.HiddenFromSubAdmin);
 
         var registered = await query.ToListAsync(ct);
         var merged     = new Dictionary<(string TenantId, string MachineId), HostInfoMessage>();
@@ -540,13 +554,16 @@ public sealed class ConnectionHub
                 pool.TryGetValue(reg.MachineId, out live);
 
             bool isOnline = live is not null && live.WebSocket.State == WebSocketState.Open;
+            var tenantName = tenantNames.GetValueOrDefault(reg.TenantId, reg.TenantId);
             merged[(reg.TenantId, reg.MachineId)] = new HostInfoMessage(
                 reg.MachineId,
                 live?.MachineName ?? reg.MachineName,
                 !string.IsNullOrWhiteSpace(live?.OsVersion) ? live!.OsVersion : reg.OsVersion,
                 isOnline,
                 isOnline ? live!.LastHeartbeat : reg.LastSeenAt,
-                reg.TenantId
+                reg.TenantId,
+                tenantName,
+                reg.HiddenFromSubAdmin
             );
         }
 
@@ -559,9 +576,12 @@ public sealed class ConnectionHub
 
         foreach (var (tId, pool) in livePools)
         {
+            var tenantName = tenantNames.GetValueOrDefault(tId, tId);
             foreach (var h in pool.Values)
             {
-                merged[(tId, h.MachineId)] = ToHostInfo(h);
+                if (!admin.IsSuperAdmin && h.HiddenFromSubAdmin)
+                    continue;
+                merged[(tId, h.MachineId)] = ToHostInfo(h, tenantName);
             }
         }
 
@@ -575,10 +595,53 @@ public sealed class ConnectionHub
             JsonSerializer.SerializeToUtf8Bytes(list), ct);
     }
 
-    private static HostInfoMessage ToHostInfo(ConnectedHost h) => new(
+    private static HostInfoMessage ToHostInfo(ConnectedHost h, string tenantName) => new(
         h.MachineId, h.MachineName, h.OsVersion,
         h.WebSocket.State == WebSocketState.Open,
-        h.LastHeartbeat, h.TenantId);
+        h.LastHeartbeat, h.TenantId, tenantName, h.HiddenFromSubAdmin);
+
+    private async Task HandleSetHostVisibilityAsync(ConnectedAdmin superAdmin, SetHostVisibilityMessage req, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var hostRow = await db.RegisteredHosts
+            .FirstOrDefaultAsync(h => h.TenantId == req.TenantId && h.MachineId == req.MachineId, ct);
+
+        if (hostRow is not null)
+        {
+            hostRow.HiddenFromSubAdmin = req.HiddenFromSubAdmin;
+            await db.SaveChangesAsync(ct);
+        }
+
+        if (_tenantHosts.TryGetValue(req.TenantId, out var pool) &&
+            pool.TryGetValue(req.MachineId, out var liveHost))
+        {
+            liveHost.HiddenFromSubAdmin = req.HiddenFromSubAdmin;
+
+            // If hidden from sub-admin while the sub-admin had an active session on this node, terminate it immediately.
+            if (req.HiddenFromSubAdmin &&
+                liveHost.ActiveSession != null &&
+                _activeSessions.TryGetValue(req.TenantId, out var subSession) &&
+                ReferenceEquals(subSession, liveHost.ActiveSession))
+            {
+                _activeSessions.TryRemove(req.TenantId, out _);
+                liveHost.ActiveSession = null;
+                subSession.Stop();
+            }
+        }
+
+        Console.WriteLine($"[Hub] Super Admin set HiddenFromSubAdmin={req.HiddenFromSubAdmin} for host {req.MachineId} (Tenant: {req.TenantId})");
+
+        // Push updated lists immediately to Super Admin and the affected Sub-Admin (if connected)
+        await SendHostListAsync(superAdmin, ct);
+        await SendTenantListAsync(superAdmin, ct);
+
+        if (_admins.TryGetValue(req.TenantId, out var subAdmin) &&
+            subAdmin.WebSocket.State == WebSocketState.Open)
+        {
+            try { await SendHostListAsync(subAdmin, ct); }
+            catch { /* best effort */ }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // TENANT LIST (super admin only)
@@ -640,25 +703,26 @@ public sealed class ConnectionHub
 
     private async Task NotifyAdminHostOnlineAsync(ConnectedHost host, Tenant tenant, CancellationToken ct)
     {
-        var msg = new HostOnlineMessage(host.MachineId, host.MachineName, tenant.TenantId);
+        var msg = new HostOnlineMessage(host.MachineId, host.MachineName, tenant.TenantId, tenant.DisplayName, host.HiddenFromSubAdmin);
         await NotifyAdminsAsync(host.TenantId, MessageType.HostOnline,
-            JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+            JsonSerializer.SerializeToUtf8Bytes(msg), ct, skipSubAdmin: host.HiddenFromSubAdmin);
     }
 
     private async Task NotifyAdminHostOfflineAsync(ConnectedHost host, Tenant tenant, CancellationToken ct)
     {
         var msg = new HostOfflineMessage(host.MachineId, host.MachineName);
         await NotifyAdminsAsync(host.TenantId, MessageType.HostOffline,
-            JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+            JsonSerializer.SerializeToUtf8Bytes(msg), ct, skipSubAdmin: host.HiddenFromSubAdmin);
     }
 
     /// <summary>
-    /// Notify the tenant's own admin AND the super admin (if connected).
+    /// Notify the tenant's own admin (unless hidden from sub-admin) AND the super admin (if connected).
     /// </summary>
-    private async Task NotifyAdminsAsync(string tenantId, MessageType type, byte[] payload, CancellationToken ct)
+    private async Task NotifyAdminsAsync(string tenantId, MessageType type, byte[] payload, CancellationToken ct, bool skipSubAdmin = false)
     {
-        // Notify the tenant's own admin
-        if (_admins.TryGetValue(tenantId, out var tenantAdmin) &&
+        // Notify the tenant's own admin unless Super Admin hid/reassigned this node
+        if (!skipSubAdmin &&
+            _admins.TryGetValue(tenantId, out var tenantAdmin) &&
             tenantAdmin.WebSocket.State == WebSocketState.Open)
         {
             try { await MessageFraming.WriteFrameAsync(tenantAdmin.Stream, type, payload, ct); }
@@ -689,6 +753,7 @@ public sealed class ConnectedHost
     public required string MachineName { get; init; }
     public required string OsVersion { get; init; }
     public required string TenantId { get; init; }
+    public bool HiddenFromSubAdmin { get; set; }
     public required WebSocket WebSocket { get; init; }
     public required WebSocketStreamAdapter Stream { get; init; }
     public DateTime ConnectedAt { get; init; }

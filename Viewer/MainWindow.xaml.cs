@@ -41,21 +41,58 @@ public partial class MainWindow : Window
     // File manager
     private string _currentRemotePath = "\\";
 
-    // View-model collections
-    public ObservableCollection<NodeViewModel> Nodes { get; } = new();
-    public ObservableCollection<TenantViewModel> Tenants { get; } = new();
+    // View-model collections (full backing lists + paged observable views)
+    private readonly List<NodeViewModel> Nodes = new();
+    private readonly List<TenantViewModel> Tenants = new();
+    public ObservableCollection<NodeViewModel> PagedNodes { get; } = new();
+    public ObservableCollection<TenantViewModel> PagedTenants { get; } = new();
     public ObservableCollection<RemoteFileEntry> RemoteFiles { get; } = new();
     private MonitorViewModel _monitorViewModel = new();
+
+    // Pagination & filtering state
+    private int _nodePageIndex = 1;
+    private int _nodePageSize = 10;     // 0 = All
+    private int _tenantPageIndex = 1;
+    private int _tenantPageSize = 10;   // 0 = All
+    private string _nodeFilterMode = "ALL"; // ALL | SUPERADMIN_ONLY | LOCALLY_HIDDEN | TENANT
+    private string? _nodeFilterTenantId;
+    private bool _suppressNodeFilterCombo;
+    private bool _ignoreNextNodeSelection;
+    private readonly HashSet<string> _locallyHiddenMachineIds = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record NodeFilterOption(string Mode, string? TenantId, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
     public MainWindow()
     {
         InitializeComponent();
-        NodeList.ItemsSource    = Nodes;
-        TenantList.ItemsSource  = Tenants;
+        LoadLocalHiddenNodes();
+        NodeList.ItemsSource    = PagedNodes;
+        TenantList.ItemsSource  = PagedTenants;
         RemoteFileList.ItemsSource = RemoteFiles;
         MonitorPanel.DataContext = _monitorViewModel;
 
         RelayUrlBox.Text = ViewerConstants.RelayUrl;
+    }
+
+    private void ClearListsAndFilters()
+    {
+        Nodes.Clear();
+        Tenants.Clear();
+        PagedNodes.Clear();
+        PagedTenants.Clear();
+        _nodePageIndex = 1;
+        _tenantPageIndex = 1;
+        _nodeFilterMode = "ALL";
+        _nodeFilterTenantId = null;
+        if (SuperAdminNodeFilters is not null)
+            SuperAdminNodeFilters.Visibility = Visibility.Collapsed;
+        if (UnhideAllNodesBtn is not null)
+            UnhideAllNodesBtn.Visibility = Visibility.Collapsed;
+        RefreshNodesView();
+        RefreshTenantsView();
     }
 
     // ---- Connection ----
@@ -66,7 +103,7 @@ public partial class MainWindow : Window
         {
             await _client.DisposeAsync();
             _client = null;
-            Nodes.Clear(); Tenants.Clear();
+            ClearListsAndFilters();
             ConnectButton.Content = "Connect to Relay";
             StatusText.Text = "Disconnected";
             SetStatusColor("#f38ba8");
@@ -117,8 +154,7 @@ public partial class MainWindow : Window
                 _autoReconnecting = false;
                 LoginForm.Visibility   = Visibility.Visible;
                 LoggedInBar.Visibility = Visibility.Collapsed;
-                Nodes.Clear();
-                Tenants.Clear();
+                ClearListsAndFilters();
                 TabTenantsButton.Visibility = Visibility.Collapsed;
                 StatusText.Text = $"Rejected: {reason}";
                 SetStatusColor("#f38ba8");
@@ -140,7 +176,14 @@ public partial class MainWindow : Window
             if (isSuperAdmin)
             {
                 TabTenantsButton.Visibility = Visibility.Visible;
+                SuperAdminNodeFilters.Visibility = Visibility.Visible;
+                RebuildNodeTenantFilterOptions();
                 await _client.RequestTenantListAsync();
+            }
+            else
+            {
+                TabTenantsButton.Visibility = Visibility.Collapsed;
+                SuperAdminNodeFilters.Visibility = Visibility.Collapsed;
             }
         }
         catch (Exception ex)
@@ -194,7 +237,7 @@ public partial class MainWindow : Window
                 LoggedInBar.Visibility = Visibility.Collapsed;
                 StatusText.Text = $"Disconnected: {reason}";
                 SetStatusColor("#f38ba8");
-                Nodes.Clear(); Tenants.Clear();
+                ClearListsAndFilters();
                 TabTenantsButton.Visibility = Visibility.Collapsed;
                 _client = null;
             }
@@ -204,7 +247,7 @@ public partial class MainWindow : Window
                 LoggedInBar.Visibility = Visibility.Collapsed;
                 StatusText.Text = $"Disconnected: {reason}";
                 SetStatusColor("#f38ba8");
-                Nodes.Clear(); Tenants.Clear();
+                ClearListsAndFilters();
                 TabTenantsButton.Visibility = Visibility.Collapsed;
                 _client = null;
             }
@@ -243,6 +286,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            var isSuperAdmin = _client?.IsSuperAdmin == true;
             var prevStates = Nodes.ToDictionary(
                 n => n.MachineId,
                 n => (n.IsConnected, n.WasSessionDisconnected));
@@ -250,7 +294,7 @@ public partial class MainWindow : Window
             Nodes.Clear();
             foreach (var host in hosts)
             {
-                var vm = new NodeViewModel(host);
+                var vm = new NodeViewModel(host, isSuperAdmin, _locallyHiddenMachineIds.Contains(host.MachineId));
                 if (prevStates.TryGetValue(host.MachineId, out var prev))
                 {
                     vm.IsConnected            = host.IsOnline && prev.IsConnected;
@@ -258,6 +302,9 @@ public partial class MainWindow : Window
                 }
                 Nodes.Add(vm);
             }
+
+            if (isSuperAdmin) RebuildNodeTenantFilterOptions();
+            RefreshNodesView();
         });
     }
 
@@ -265,17 +312,27 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            var isSuperAdmin = _client?.IsSuperAdmin == true;
             var existing = Nodes.FirstOrDefault(n => n.MachineId == msg.MachineId);
             if (existing is not null)
             {
                 existing.IsOnline = true;
                 existing.LastSeen = DateTime.UtcNow;
+                if (!string.IsNullOrWhiteSpace(msg.TenantName))
+                    existing.TenantName = msg.TenantName;
+                existing.HiddenFromSubAdmin = msg.HiddenFromSubAdmin;
             }
             else
             {
                 Nodes.Insert(0, new NodeViewModel(
-                    new HostInfoMessage(msg.MachineId, msg.MachineName, "", true, DateTime.UtcNow, msg.TenantId)));
+                    new HostInfoMessage(msg.MachineId, msg.MachineName, "", true, DateTime.UtcNow,
+                        msg.TenantId, msg.TenantName, msg.HiddenFromSubAdmin),
+                    isSuperAdmin,
+                    _locallyHiddenMachineIds.Contains(msg.MachineId)));
             }
+
+            if (isSuperAdmin) RebuildNodeTenantFilterOptions();
+            RefreshNodesView();
         });
     }
 
@@ -302,6 +359,7 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
             }
+            RefreshNodesView();
         });
     }
 
@@ -313,6 +371,8 @@ public partial class MainWindow : Window
         {
             Tenants.Clear();
             foreach (var t in tenants) Tenants.Add(new TenantViewModel(t));
+            RebuildNodeTenantFilterOptions();
+            RefreshTenantsView();
         });
     }
 
@@ -346,6 +406,8 @@ public partial class MainWindow : Window
                     ack.HostToken ?? "",
                     _pendingCreatedMaxHosts);
                 Tenants.Insert(0, new TenantViewModel(newInfo));
+                RebuildNodeTenantFilterOptions();
+                RefreshTenantsView();
             }
 
             TenantCredentialsDialog.ShowNewTenant(this, _client, ack.TenantId!, ack.LicenseKey!, ack.AdminToken!, ack.HostToken ?? "", _pendingCreatedMaxHosts);
@@ -398,6 +460,340 @@ public partial class MainWindow : Window
     {
         if (sender is Button btn && btn.Tag is TenantViewModel vm)
             TenantCredentialsDialog.ShowExisting(this, _client, vm.DisplayName, vm.TenantId, vm.LicenseKey, vm.AdminToken, vm.HostToken, vm.MaxHosts);
+    }
+
+    private void ViewTenantNodes_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not TenantViewModel vm) return;
+        _nodeFilterMode = "TENANT";
+        _nodeFilterTenantId = vm.TenantId;
+        _nodePageIndex = 1;
+        TabNodesButton_Click(TabNodesButton, new RoutedEventArgs());
+        RebuildNodeTenantFilterOptions();
+        RefreshNodesView();
+    }
+
+    // ---- Super Admin Node Takeover, Local Hide & Pagination ----
+
+    private void NodeCardAction_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _ignoreNextNodeSelection = true;
+    }
+
+    private async void ToggleNodeSubAdminVisibility_Click(object sender, RoutedEventArgs e)
+    {
+        _ignoreNextNodeSelection = false;
+        if (_client is null || !_client.IsSuperAdmin) return;
+        if (sender is not Button btn || btn.Tag is not NodeViewModel node) return;
+
+        bool hideFromSubAdmin = !node.HiddenFromSubAdmin;
+        var prompt = hideFromSubAdmin
+            ? $"Take over '{node.MachineName}' from '{node.TenantDisplayName}'?\n\n" +
+              "• The Sub-Admin will no longer see or be able to connect to this node.\n" +
+              "• Any active Sub-Admin session on this node will be ended immediately.\n" +
+              "• You (Super Admin) will retain full access and can restore it anytime."
+            : $"Restore '{node.MachineName}' back to Sub-Admin '{node.TenantDisplayName}'?\n\n" +
+              "• The Sub-Admin will be able to see and connect to this node again.";
+
+        var title = hideFromSubAdmin ? "Take Over Node (Super Admin Only)" : "Restore Node to Sub-Admin";
+        var res = MessageBox.Show(prompt, title, MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (res != MessageBoxResult.Yes) return;
+
+        await _client.SetHostVisibilityAsync(node.TenantId, node.MachineId, hideFromSubAdmin);
+    }
+
+    private void ToggleNodeLocalHide_Click(object sender, RoutedEventArgs e)
+    {
+        _ignoreNextNodeSelection = false;
+        if (_client is null || !_client.IsSuperAdmin) return;
+        if (sender is not Button btn || btn.Tag is not NodeViewModel node) return;
+
+        if (_locallyHiddenMachineIds.Contains(node.MachineId))
+        {
+            _locallyHiddenMachineIds.Remove(node.MachineId);
+            node.IsLocallyHidden = false;
+        }
+        else
+        {
+            _locallyHiddenMachineIds.Add(node.MachineId);
+            node.IsLocallyHidden = true;
+        }
+
+        SaveLocalHiddenNodes();
+        RebuildNodeTenantFilterOptions();
+        RefreshNodesView();
+    }
+
+    private void UnhideAllNodesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _locallyHiddenMachineIds.Clear();
+        foreach (var n in Nodes) n.IsLocallyHidden = false;
+        SaveLocalHiddenNodes();
+        if (_nodeFilterMode == "LOCALLY_HIDDEN")
+        {
+            _nodeFilterMode = "ALL";
+            _nodeFilterTenantId = null;
+        }
+        RebuildNodeTenantFilterOptions();
+        RefreshNodesView();
+    }
+
+    private void NodeFilter_Changed(object sender, TextChangedEventArgs e)
+    {
+        _nodePageIndex = 1;
+        RefreshNodesView();
+    }
+
+    private void NodeTenantFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressNodeFilterCombo) return;
+        if (NodeTenantFilterCombo.SelectedItem is NodeFilterOption opt)
+        {
+            _nodeFilterMode = opt.Mode;
+            _nodeFilterTenantId = opt.TenantId;
+            _nodePageIndex = 1;
+            RefreshNodesView();
+        }
+    }
+
+    private void NodePageSizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (NodePageSizeCombo?.SelectedItem is ComboBoxItem item)
+        {
+            var txt = item.Content?.ToString() ?? "10";
+            _nodePageSize = int.TryParse(txt, out var parsed) ? parsed : 0;
+            _nodePageIndex = 1;
+            RefreshNodesView();
+        }
+    }
+
+    private void NodePrevPageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_nodePageIndex > 1)
+        {
+            _nodePageIndex--;
+            RefreshNodesView();
+        }
+    }
+
+    private void NodeNextPageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _nodePageIndex++;
+        RefreshNodesView();
+    }
+
+    private void TenantFilter_Changed(object sender, TextChangedEventArgs e)
+    {
+        _tenantPageIndex = 1;
+        RefreshTenantsView();
+    }
+
+    private void TenantPageSizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TenantPageSizeCombo?.SelectedItem is ComboBoxItem item)
+        {
+            var txt = item.Content?.ToString() ?? "10";
+            _tenantPageSize = int.TryParse(txt, out var parsed) ? parsed : 0;
+            _tenantPageIndex = 1;
+            RefreshTenantsView();
+        }
+    }
+
+    private void TenantPrevPageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tenantPageIndex > 1)
+        {
+            _tenantPageIndex--;
+            RefreshTenantsView();
+        }
+    }
+
+    private void TenantNextPageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _tenantPageIndex++;
+        RefreshTenantsView();
+    }
+
+    private void RebuildNodeTenantFilterOptions()
+    {
+        if (NodeTenantFilterCombo is null) return;
+
+        var options = new List<NodeFilterOption>();
+        int visibleCount = Nodes.Count(n => !_locallyHiddenMachineIds.Contains(n.MachineId));
+        int superAdminOnlyCount = Nodes.Count(n => n.HiddenFromSubAdmin && !_locallyHiddenMachineIds.Contains(n.MachineId));
+        int locallyHiddenCount = Nodes.Count(n => _locallyHiddenMachineIds.Contains(n.MachineId));
+
+        options.Add(new NodeFilterOption("ALL", null, $"All Tenants ({visibleCount})"));
+        options.Add(new NodeFilterOption("SUPERADMIN_ONLY", null, $"🔒 Super Admin Only ({superAdminOnlyCount})"));
+        if (locallyHiddenCount > 0 || _nodeFilterMode == "LOCALLY_HIDDEN")
+            options.Add(new NodeFilterOption("LOCALLY_HIDDEN", null, $"👁 Hidden From My Sight ({locallyHiddenCount})"));
+
+        // Include every known tenant (from Tenants list or Nodes)
+        var tenantMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var t in Tenants) tenantMap[t.TenantId] = t.DisplayName;
+        foreach (var n in Nodes)
+        {
+            if (!tenantMap.ContainsKey(n.TenantId))
+                tenantMap[n.TenantId] = n.TenantDisplayName;
+        }
+
+        foreach (var kv in tenantMap.OrderBy(k => k.Value, StringComparer.OrdinalIgnoreCase))
+        {
+            int count = Nodes.Count(n => n.TenantId == kv.Key && !_locallyHiddenMachineIds.Contains(n.MachineId));
+            options.Add(new NodeFilterOption("TENANT", kv.Key, $"🏢 {kv.Value} ({count})"));
+        }
+
+        _suppressNodeFilterCombo = true;
+        try
+        {
+            NodeTenantFilterCombo.Items.Clear();
+            foreach (var opt in options) NodeTenantFilterCombo.Items.Add(opt);
+
+            var match = options.FirstOrDefault(o =>
+                o.Mode == _nodeFilterMode &&
+                (o.Mode != "TENANT" || o.TenantId == _nodeFilterTenantId)) ?? options[0];
+
+            _nodeFilterMode = match.Mode;
+            _nodeFilterTenantId = match.TenantId;
+            NodeTenantFilterCombo.SelectedItem = match;
+        }
+        finally
+        {
+            _suppressNodeFilterCombo = false;
+        }
+    }
+
+    private void RefreshNodesView()
+    {
+        if (NodePageInfoText is null) return;
+
+        bool isSuperAdmin = _client?.IsSuperAdmin == true;
+        string search = NodeSearchBox?.Text?.Trim() ?? "";
+
+        IEnumerable<NodeViewModel> filtered = Nodes;
+
+        if (isSuperAdmin)
+        {
+            filtered = _nodeFilterMode switch
+            {
+                "LOCALLY_HIDDEN"  => filtered.Where(n => _locallyHiddenMachineIds.Contains(n.MachineId)),
+                "SUPERADMIN_ONLY" => filtered.Where(n => n.HiddenFromSubAdmin && !_locallyHiddenMachineIds.Contains(n.MachineId)),
+                "TENANT"          => filtered.Where(n => n.TenantId == _nodeFilterTenantId && !_locallyHiddenMachineIds.Contains(n.MachineId)),
+                _                 => filtered.Where(n => !_locallyHiddenMachineIds.Contains(n.MachineId))
+            };
+        }
+
+        if (!string.IsNullOrEmpty(search))
+        {
+            filtered = filtered.Where(n =>
+                n.MachineName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                n.ShortId.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                n.OsVersion.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                (isSuperAdmin && n.TenantDisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var list = filtered.ToList();
+        int total = list.Count;
+        int totalPages = (_nodePageSize <= 0 || total == 0)
+            ? 1
+            : (int)Math.Ceiling(total / (double)_nodePageSize);
+
+        if (_nodePageIndex > totalPages) _nodePageIndex = totalPages;
+        if (_nodePageIndex < 1) _nodePageIndex = 1;
+
+        var pageItems = _nodePageSize <= 0
+            ? list
+            : list.Skip((_nodePageIndex - 1) * _nodePageSize).Take(_nodePageSize).ToList();
+
+        PagedNodes.Clear();
+        foreach (var item in pageItems) PagedNodes.Add(item);
+
+        NodePageInfoText.Text = total == 0
+            ? "0 nodes"
+            : $"Pg {_nodePageIndex}/{totalPages} ({total})";
+        NodePrevPageBtn.IsEnabled = _nodePageIndex > 1;
+        NodeNextPageBtn.IsEnabled = _nodePageIndex < totalPages;
+
+        if (UnhideAllNodesBtn is not null)
+        {
+            int hiddenCount = Nodes.Count(n => _locallyHiddenMachineIds.Contains(n.MachineId));
+            UnhideAllNodesBtn.Visibility = (isSuperAdmin && hiddenCount > 0)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            UnhideAllNodesBtn.Content = $"Show All Hidden ({hiddenCount})";
+        }
+    }
+
+    private void RefreshTenantsView()
+    {
+        if (TenantPageInfoText is null) return;
+
+        string search = TenantSearchBox?.Text?.Trim() ?? "";
+        IEnumerable<TenantViewModel> filtered = Tenants;
+
+        if (!string.IsNullOrEmpty(search))
+        {
+            filtered = filtered.Where(t =>
+                t.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                t.AdminEmail.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                t.TenantId.Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var list = filtered.ToList();
+        int total = list.Count;
+        int totalPages = (_tenantPageSize <= 0 || total == 0)
+            ? 1
+            : (int)Math.Ceiling(total / (double)_tenantPageSize);
+
+        if (_tenantPageIndex > totalPages) _tenantPageIndex = totalPages;
+        if (_tenantPageIndex < 1) _tenantPageIndex = 1;
+
+        var pageItems = _tenantPageSize <= 0
+            ? list
+            : list.Skip((_tenantPageIndex - 1) * _tenantPageSize).Take(_tenantPageSize).ToList();
+
+        PagedTenants.Clear();
+        foreach (var item in pageItems) PagedTenants.Add(item);
+
+        TenantPageInfoText.Text = total == 0
+            ? "0 tenants"
+            : $"Pg {_tenantPageIndex}/{totalPages} ({total})";
+        TenantPrevPageBtn.IsEnabled = _tenantPageIndex > 1;
+        TenantNextPageBtn.IsEnabled = _tenantPageIndex < totalPages;
+    }
+
+    private static string GetLocalHiddenNodesPath()
+    {
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "RemoteAdminTool");
+        return Path.Combine(dir, "superadmin_hidden_nodes.json");
+    }
+
+    private void LoadLocalHiddenNodes()
+    {
+        try
+        {
+            var path = GetLocalHiddenNodesPath();
+            if (!File.Exists(path)) return;
+            var ids = System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(path));
+            if (ids is null) return;
+            _locallyHiddenMachineIds.Clear();
+            foreach (var id in ids)
+                if (!string.IsNullOrWhiteSpace(id)) _locallyHiddenMachineIds.Add(id);
+        }
+        catch { }
+    }
+
+    private void SaveLocalHiddenNodes()
+    {
+        try
+        {
+            var path = GetLocalHiddenNodesPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(_locallyHiddenMachineIds.ToArray()));
+        }
+        catch { }
     }
 
     // ---- Session events ----
@@ -523,7 +919,7 @@ public partial class MainWindow : Window
         LoggedInBar.Visibility = Visibility.Collapsed;
         StatusText.Text = "Not connected";
         SetStatusColor("#f38ba8");
-        Nodes.Clear(); Tenants.Clear();
+        ClearListsAndFilters();
         TabTenantsButton.Visibility = Visibility.Collapsed;
         EndSessionUI();
     }
@@ -749,6 +1145,12 @@ public partial class MainWindow : Window
 
     private async void NodeList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_ignoreNextNodeSelection)
+        {
+            _ignoreNextNodeSelection = false;
+            NodeList.SelectedIndex = -1;
+            return;
+        }
         if (_client is null || NodeList.SelectedItem is not NodeViewModel selectedNode) return;
         if (!selectedNode.IsOnline)
         {
@@ -1585,16 +1987,24 @@ public class TenantViewModel
 public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
 {
     private readonly HostInfoMessage _info;
+    private readonly bool _isSuperAdminView;
     private bool _isOnline;
     private bool _isConnected;
     private bool _wasSessionDisconnected;
     private DateTime _lastSeen;
+    private string _tenantName;
+    private bool _hiddenFromSubAdmin;
+    private bool _isLocallyHidden;
 
-    public NodeViewModel(HostInfoMessage info)
+    public NodeViewModel(HostInfoMessage info, bool isSuperAdminView = false, bool isLocallyHidden = false)
     {
-        _info       = info;
-        _isOnline   = info.IsOnline;
-        _lastSeen   = info.LastSeen;
+        _info               = info;
+        _isSuperAdminView   = isSuperAdminView;
+        _isOnline           = info.IsOnline;
+        _lastSeen           = info.LastSeen;
+        _tenantName         = info.TenantName;
+        _hiddenFromSubAdmin = info.HiddenFromSubAdmin;
+        _isLocallyHidden    = isLocallyHidden;
     }
 
     public string MachineId   => _info.MachineId;
@@ -1602,6 +2012,69 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
     public string OsVersion   => string.IsNullOrWhiteSpace(_info.OsVersion) ? "Windows Host" : _info.OsVersion;
     public string ShortId     => _info.ShortId;
     public string TenantId    => _info.TenantId;
+
+    public string TenantName
+    {
+        get => _tenantName;
+        set
+        {
+            if (_tenantName == value) return;
+            _tenantName = value;
+            OnPropertyChanged(nameof(TenantName));
+            OnPropertyChanged(nameof(TenantDisplayName));
+            OnPropertyChanged(nameof(OwnerBadgeText));
+        }
+    }
+
+    public string TenantDisplayName =>
+        !string.IsNullOrWhiteSpace(_tenantName) ? _tenantName : _info.TenantId;
+
+    public bool HiddenFromSubAdmin
+    {
+        get => _hiddenFromSubAdmin;
+        set
+        {
+            if (_hiddenFromSubAdmin == value) return;
+            _hiddenFromSubAdmin = value;
+            OnPropertyChanged(nameof(HiddenFromSubAdmin));
+            OnPropertyChanged(nameof(OwnerBadgeText));
+            OnPropertyChanged(nameof(OwnerBadgeColor));
+            OnPropertyChanged(nameof(ReassignButtonText));
+            OnPropertyChanged(nameof(ReassignButtonBg));
+        }
+    }
+
+    public bool IsLocallyHidden
+    {
+        get => _isLocallyHidden;
+        set
+        {
+            if (_isLocallyHidden == value) return;
+            _isLocallyHidden = value;
+            OnPropertyChanged(nameof(IsLocallyHidden));
+            OnPropertyChanged(nameof(LocalHideButtonText));
+        }
+    }
+
+    public Visibility SuperAdminControlsVisibility =>
+        _isSuperAdminView ? Visibility.Visible : Visibility.Collapsed;
+
+    public string OwnerBadgeText =>
+        _hiddenFromSubAdmin
+            ? $"🔒 Super Admin Only ({TenantDisplayName})"
+            : $"🏢 {TenantDisplayName}";
+
+    public string OwnerBadgeColor =>
+        _hiddenFromSubAdmin ? "#f9e2af" : "#89b4fa";
+
+    public string ReassignButtonText =>
+        _hiddenFromSubAdmin ? "Restore to Sub-Admin" : "Take Over";
+
+    public string ReassignButtonBg =>
+        _hiddenFromSubAdmin ? "#a6e3a1" : "#f9e2af";
+
+    public string LocalHideButtonText =>
+        _isLocallyHidden ? "👁 Unhide" : "👁 Hide";
 
     public bool IsOnline
     {

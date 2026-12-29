@@ -125,6 +125,13 @@ public sealed class TenantStore
                 """;
             await cmd.ExecuteNonQueryAsync();
 
+            // v5: add HiddenFromSubAdmin column to RegisteredHosts (Super Admin node takeover / hide)
+            cmd.CommandText = """
+                ALTER TABLE "RegisteredHosts"
+                ADD COLUMN IF NOT EXISTS "HiddenFromSubAdmin" boolean NOT NULL DEFAULT false;
+                """;
+            await cmd.ExecuteNonQueryAsync();
+
             Console.WriteLine("[TenantStore] Schema migrations applied.");
         }
         finally

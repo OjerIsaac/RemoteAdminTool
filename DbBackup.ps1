@@ -88,8 +88,9 @@ CREATE TABLE IF NOT EXISTS "RegisteredHosts" (
     "MachineName" character varying(256) NOT NULL DEFAULT '',
     "OsVersion"   character varying(128) NOT NULL DEFAULT '',
     "FirstSeenAt" timestamp with time zone NOT NULL DEFAULT now(),
-    "LastSeenAt"  timestamp with time zone NOT NULL DEFAULT now(),
-    "IsAllowed"   boolean NOT NULL DEFAULT true
+    "LastSeenAt"         timestamp with time zone NOT NULL DEFAULT now(),
+    "IsAllowed"          boolean NOT NULL DEFAULT true,
+    "HiddenFromSubAdmin" boolean NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS "IX_RegisteredHosts_TenantId_MachineId" ON "RegisteredHosts" ("TenantId", "MachineId");
@@ -104,8 +105,8 @@ SELECT format(
 
     $hostsSqlQuery = @'
 SELECT format(
-    'INSERT INTO "RegisteredHosts" ("Id","TenantId","MachineId","MachineName","OsVersion","FirstSeenAt","LastSeenAt","IsAllowed") VALUES (%L,%L,%L,%L,%L,%L,%L,%L) ON CONFLICT ("TenantId","MachineId") DO NOTHING;',
-    "Id", "TenantId", "MachineId", "MachineName", "OsVersion", "FirstSeenAt", "LastSeenAt", "IsAllowed"
+    'INSERT INTO "RegisteredHosts" ("Id","TenantId","MachineId","MachineName","OsVersion","FirstSeenAt","LastSeenAt","IsAllowed","HiddenFromSubAdmin") VALUES (%L,%L,%L,%L,%L,%L,%L,%L,%L) ON CONFLICT ("TenantId","MachineId") DO NOTHING;',
+    "Id", "TenantId", "MachineId", "MachineName", "OsVersion", "FirstSeenAt", "LastSeenAt", "IsAllowed", "HiddenFromSubAdmin"
 ) FROM "RegisteredHosts" ORDER BY "Id";
 '@
 

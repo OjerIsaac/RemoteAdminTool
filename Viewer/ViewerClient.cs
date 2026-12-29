@@ -158,6 +158,17 @@ public sealed class ViewerClient : IAsyncDisposable
             JsonSerializer.SerializeToUtf8Bytes(new ResumeTenantMessage(tenantId)));
     }
 
+    /// <summary>
+    /// Hide/reassign a node away from its Sub-Admin (Super Admin only) or restore visibility back to the Sub-Admin.
+    /// </summary>
+    public async Task SetHostVisibilityAsync(string tenantId, string machineId, bool hiddenFromSubAdmin)
+    {
+        if (_stream is null || !IsSuperAdmin) return;
+        var msg = new SetHostVisibilityMessage(tenantId, machineId, hiddenFromSubAdmin);
+        await MessageFraming.WriteFrameAsync(_stream, MessageType.SetHostVisibility,
+            JsonSerializer.SerializeToUtf8Bytes(msg));
+    }
+
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
         try

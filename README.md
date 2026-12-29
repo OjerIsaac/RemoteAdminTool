@@ -64,15 +64,17 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 | | **Zero File Logs on Disk** | No `logs/` folder or temporary log clutter created on client systems |
 | | **Low-Memory VM Tuning** | .NET 8 DATAS GC, pre-allocated capture buffers, and `EmptyWorkingSet` trimming optimized for 2 GB cloud VMs |
 | **Remote Control** | **Live Desktop (`Screen` Tab)** | Real-time 15 FPS adaptive JPEG DXGI GPU capture (with GDI fallback) and multi-monitor selector |
-| | **Camera (`Camera` Tab)** | Host-to-Viewer live preview and snapshots; requires a separate, explicit local camera approval and shows an active tray indicator with a local stop action |
+| | **Camera (`Camera` Tab)** | DirectShow live camera preview (with automatic `RGB24` fallback across Windows laptops/webcams) and instant `Save Snapshot` (`.jpg`); enforces explicit local Host approval, shows an active tray indicator, and cleanly re-asks permission after `Stop` |
 | | **Watch-Only & `Control Input`** | Opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` to send mouse clicks, wheel, and keystrokes |
 | | **Smart Bandwidth Saver** | Automatically pauses screen streaming on non-Screen tabs (`Terminal` / `Files` / `Device` / `Monitor`) |
 | | **Elevated Terminal** | Direct-typing interactive **PowerShell** / **CMD** shell with `requireAdministrator` privileges, Up/Down history, and zero duplicate command echo |
 | | **Remote File Manager** | Browse drives & Quick Access folders, upload/download files with progress bar, and delete remote files/folders |
 | | **Device & System Monitor** | Full OS/hardware inventory plus live CPU, RAM, disk I/O, network throughput, and active process manager (`End Process`) |
 | **Viewer UX** | **Responsive Layout** | Adapts from tablet/iPad widths (`760px+` with collapsible `☰` sidebar & drag splitter) up to 27"/5K iMac displays |
+| | **Search & Pagination** | Search box, page-size selector (`10` / `25` / `50` / `All`), and `◀ / ▶` pagination on both **Nodes** (Super Admin & Sub-Admin) and **Tenants** (Super Admin) |
 | | **Instant Offline & Timeout** | Clean `<1s` offline notification on stop, 30s server heartbeat timeout, 12s connect timeout, and 1-click `Cancel` button |
 | **Multi-Tenant** | **3-Tier Isolation** | Super Admin → Sub-Admins → Endpoints; create, suspend/resume, adjust `MaxHosts` seat limits, and rotate `AdminToken` in 1 click |
+| | **Super Admin Node Takeover & Visibility** | Every node displays its owning Sub-Admin tenant (`Nodes` button on Tenants tab filters directly); Super Admin can **Take Over** (hide/reassign a node exclusively to Super Admin with zero Host rebuild), **Restore** back to the Sub-Admin, or locally **Hide/Unhide** nodes from sight |
 | | **Hardware Fingerprinting** | `MachineId` derived from CPU + motherboard + MAC so seat limits cannot be bypassed by copying files |
 | **Security & Ops** | **Release Obfuscation (`Obfuscar`)** | Release builds automatically hide strings and rename internal/private symbols in `Host.dll` & `Viewer.dll` |
 | | **Silent Auto-Updates** | Host & Viewer verify SHA-256 hashes from GitHub Releases and self-update with built-in self-hash loop protection |
