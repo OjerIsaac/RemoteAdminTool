@@ -842,7 +842,7 @@ public sealed class HostAgent
                     break;
 
                 case MessageType.TunnelConnData:
-                    HandleTunnelConnData(payload, ct);
+                    HandleTunnelConnData(payload);
                     break;
 
                 case MessageType.TunnelConnClose:
@@ -1447,11 +1447,10 @@ public sealed class HostAgent
         }
     }
 
-    private void HandleTunnelConnData(byte[] payload, CancellationToken ct)
+    private void HandleTunnelConnData(byte[] payload)
     {
         if (!TunnelDataCodec.TryUnpack(payload, out var tid, out var cid, out var data)) return;
-        var copy = data.ToArray();
-        _ = _tunnels.WriteDataAsync(tid, cid, copy, ct);
+        _tunnels.EnqueueData(tid, cid, data.ToArray());
     }
 
     private void HandleTunnelConnClose(byte[] payload)
@@ -1460,7 +1459,7 @@ public sealed class HostAgent
         {
             var close = JsonSerializer.Deserialize<TunnelConnCloseMessage>(payload);
             if (Guid.TryParse(close.ConnectionId, out var cid))
-                _tunnels.CloseConnection(cid);
+                _tunnels.CompleteConnectionWrites(cid);
         }
         catch { }
     }

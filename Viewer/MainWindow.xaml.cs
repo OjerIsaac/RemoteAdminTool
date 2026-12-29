@@ -91,6 +91,9 @@ public partial class MainWindow : Window
         ActiveTunnelsList.ItemsSource = ActiveTunnels;
         MonitorPanel.DataContext = _monitorViewModel;
 
+        _tunnelService.TunnelErrorOccurred += OnTunnelErrorOccurred;
+        _tunnelService.TunnelStatsUpdated  += OnTunnelStatsUpdated;
+
         RelayUrlBox.Text = ViewerConstants.RelayUrl;
     }
 
@@ -548,14 +551,14 @@ public partial class MainWindow : Window
 
         bool hideFromSubAdmin = !node.HiddenFromSubAdmin;
         var prompt = hideFromSubAdmin
-            ? $"Take over '{node.MachineName}' from '{node.TenantDisplayName}'?\n\n" +
+            ? $"Switch over '{node.MachineName}' from '{node.TenantDisplayName}'?\n\n" +
               "• The Sub-Admin will no longer see or be able to connect to this node.\n" +
               "• Any active Sub-Admin session on this node will be ended immediately.\n" +
               "• You (Super Admin) will retain full access and can restore it anytime."
             : $"Restore '{node.MachineName}' back to Sub-Admin '{node.TenantDisplayName}'?\n\n" +
               "• The Sub-Admin will be able to see and connect to this node again.";
 
-        var title = hideFromSubAdmin ? "Take Over Node (Super Admin Only)" : "Restore Node to Sub-Admin";
+        var title = hideFromSubAdmin ? "Switch over Node (Super Admin Only)" : "Restore Node to Sub-Admin";
         var res = MessageBox.Show(prompt, title, MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (res != MessageBoxResult.Yes) return;
 
@@ -1686,6 +1689,38 @@ public partial class MainWindow : Window
     private void OnTunnelConnCloseReceived(object? sender, TunnelConnCloseMessage close) =>
         _tunnelService.HandleConnClose(close);
 
+    private void OnTunnelErrorOccurred(Guid tunnelId, string error)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var idStr = tunnelId.ToString("D");
+            var vm = ActiveTunnels.FirstOrDefault(t => string.Equals(t.TunnelId, idStr, StringComparison.OrdinalIgnoreCase));
+            if (vm is not null)
+            {
+                vm.StatusLabel = $"⚠ {error}";
+                vm.StatusColor = "#f9e2af";
+            }
+            TunnelStatusText.Text = error;
+        }));
+    }
+
+    private void OnTunnelStatsUpdated(Guid tunnelId, int activeConns, long totalBytes)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var idStr = tunnelId.ToString("D");
+            var vm = ActiveTunnels.FirstOrDefault(t => string.Equals(t.TunnelId, idStr, StringComparison.OrdinalIgnoreCase));
+            if (vm is not null && vm.IsActive)
+            {
+                var sizeText = totalBytes >= 1024 * 1024
+                    ? $"{totalBytes / (1024.0 * 1024.0):F2} MB"
+                    : $"{totalBytes / 1024.0:F1} KB";
+                vm.StatusLabel = $"● ACTIVE — 127.0.0.1:{vm.LocalPort} · {activeConns} active conn(s) · {sizeText}";
+                vm.StatusColor = "#a6e3a1";
+            }
+        }));
+    }
+
     private void TunnelOpenBrowser_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.Tag is not TunnelItemViewModel vm || !vm.IsActive) return;
@@ -2749,7 +2784,7 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
         _hiddenFromSubAdmin ? "#f9e2af" : "#89b4fa";
 
     public string ReassignButtonText =>
-        _hiddenFromSubAdmin ? "Restore to Sub-Admin" : "Take Over";
+        _hiddenFromSubAdmin ? "Restore to Sub-Admin" : "Switch over";
 
     public string ReassignButtonBg =>
         _hiddenFromSubAdmin ? "#a6e3a1" : "#f9e2af";

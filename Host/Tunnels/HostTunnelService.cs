@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Sockets;
+using System.Threading.Channels;
 using RemoteAdminTool.Shared;
 
 namespace RemoteAdminTool.Host.Tunnels;
@@ -7,7 +8,8 @@ namespace RemoteAdminTool.Host.Tunnels;
 /// <summary>
 /// Host-side TCP port-forwarding engine for Consented Tunnels (local web portals, LAN admin pages,
 /// and Multi-Session RDP / Hyper-V VM desktops). Every tunnel requires explicit local approval,
-/// is strictly scoped to the active session, and terminates immediately on local revocation.
+/// uses a strict per-connection FIFO Channel writer to preserve exact TCP byte ordering and flush
+/// buffered bytes before close, and terminates immediately on local revocation.
 /// </summary>
 public sealed class HostTunnelService : IDisposable
 {
@@ -20,15 +22,23 @@ public sealed class HostTunnelService : IDisposable
         public required TcpClient Client { get; init; }
         public required NetworkStream Stream { get; init; }
         public required CancellationTokenSource Cts { get; init; }
-        public SemaphoreSlim WriteLock { get; } = new(1, 1);
+        public Channel<byte[]> WriteChannel { get; } = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false
+        });
+        private int _disposed;
+
+        public void CompleteWrites() => WriteChannel.Writer.TryComplete();
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+            WriteChannel.Writer.TryComplete();
             try { Cts.Cancel(); } catch { }
             try { Stream.Dispose(); } catch { }
             try { Client.Dispose(); } catch { }
             try { Cts.Dispose(); } catch { }
-            try { WriteLock.Dispose(); } catch { }
         }
     }
 
@@ -100,6 +110,7 @@ public sealed class HostTunnelService : IDisposable
                 TunnelProtocol.ProtocolVersion, tunnelId.ToString("D"), connectionId.ToString("D"),
                 true, null), sessionCt);
 
+            _ = Task.Run(() => WriteSocketLoopAsync(socket), connCts.Token);
             _ = Task.Run(() => ReadSocketLoopAsync(socket, sendDataAsync, sendCloseAsync), connCts.Token);
         }
         catch (Exception ex)
@@ -111,27 +122,23 @@ public sealed class HostTunnelService : IDisposable
         }
     }
 
-    public async Task WriteDataAsync(Guid tunnelId, Guid connectionId, byte[] data, CancellationToken ct)
+    /// <summary>
+    /// Enqueues outgoing TCP bytes synchronously in strict FIFO arrival order (never reorders chunks).
+    /// </summary>
+    public void EnqueueData(Guid tunnelId, Guid connectionId, byte[] data)
     {
         if (!_tunnels.ContainsKey(tunnelId)) return;
         if (!_sockets.TryGetValue(connectionId, out var socket) || socket.TunnelId != tunnelId) return;
+        socket.WriteChannel.Writer.TryWrite(data);
+    }
 
-        try
-        {
-            await socket.WriteLock.WaitAsync(ct).ConfigureAwait(false);
-            try
-            {
-                await socket.Stream.WriteAsync(data, ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                socket.WriteLock.Release();
-            }
-        }
-        catch
-        {
-            CloseConnection(connectionId);
-        }
+    /// <summary>
+    /// Signals graceful end-of-stream so buffered bytes flush to the target before closing.
+    /// </summary>
+    public void CompleteConnectionWrites(Guid connectionId)
+    {
+        if (_sockets.TryGetValue(connectionId, out var socket))
+            socket.CompleteWrites();
     }
 
     public void CloseConnection(Guid connectionId)
@@ -157,6 +164,23 @@ public sealed class HostTunnelService : IDisposable
         {
             if (_sockets.TryRemove(kv.Key, out var sock))
                 sock.Dispose();
+        }
+    }
+
+    private async Task WriteSocketLoopAsync(ActiveSocket socket)
+    {
+        try
+        {
+            await foreach (var chunk in socket.WriteChannel.Reader.ReadAllAsync(socket.Cts.Token).ConfigureAwait(false))
+            {
+                await socket.Stream.WriteAsync(chunk, socket.Cts.Token).ConfigureAwait(false);
+            }
+            // All buffered writes flushed cleanly; half-close outbound direction.
+            try { socket.Client.Client.Shutdown(SocketShutdown.Send); } catch { }
+        }
+        catch
+        {
+            CloseConnection(socket.ConnectionId);
         }
     }
 
