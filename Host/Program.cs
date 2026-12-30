@@ -270,11 +270,18 @@ namespace RemoteAdminTool.Host
                 if (principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
                 {
                     var escapedPath = System.Security.SecurityElement.Escape(exePath);
+                    var workDir = Path.GetDirectoryName(exePath) ?? InstallDir;
+                    var escapedWorkDir = System.Security.SecurityElement.Escape(workDir);
+                    var userSid = identity.User?.Value ?? identity.Name;
+                    var escapedUserId = System.Security.SecurityElement.Escape(userSid);
+
                     var taskXml = $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 <Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
+      <UserId>{escapedUserId}</UserId>
+      <Delay>PT5S</Delay>
     </LogonTrigger>
     <TimeTrigger>
       <Repetition>
@@ -287,8 +294,9 @@ namespace RemoteAdminTool.Host
   </Triggers>
   <Principals>
     <Principal id=""Author"">
-      <RunLevel>HighestAvailable</RunLevel>
+      <UserId>{escapedUserId}</UserId>
       <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -309,6 +317,7 @@ namespace RemoteAdminTool.Host
   <Actions Context=""Author"">
     <Exec>
       <Command>{escapedPath}</Command>
+      <WorkingDirectory>{escapedWorkDir}</WorkingDirectory>
     </Exec>
   </Actions>
 </Task>";
@@ -316,18 +325,50 @@ namespace RemoteAdminTool.Host
                     var tempXmlPath = Path.Combine(Path.GetTempPath(), "RemoteAdminHost_Task.xml");
                     File.WriteAllText(tempXmlPath, taskXml, System.Text.Encoding.Unicode);
 
-                    var psi = new System.Diagnostics.ProcessStartInfo
+                    var xmlExitCode = -1;
+                    try
                     {
-                        FileName        = "schtasks.exe",
-                        Arguments       = $"/Create /TN \"RemoteAdminHost\" /XML \"{tempXmlPath}\" /F",
-                        CreateNoWindow  = true,
-                        UseShellExecute = false,
-                        WindowStyle     = System.Diagnostics.ProcessWindowStyle.Hidden
-                    };
-                    using var proc = System.Diagnostics.Process.Start(psi);
-                    proc?.WaitForExit(5000);
+                        var psi = new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName               = "schtasks.exe",
+                            Arguments              = $"/Create /TN \"RemoteAdminHost\" /XML \"{tempXmlPath}\" /F",
+                            CreateNoWindow         = true,
+                            UseShellExecute        = false,
+                            RedirectStandardError  = true,
+                            RedirectStandardOutput = true,
+                            WindowStyle            = System.Diagnostics.ProcessWindowStyle.Hidden
+                        };
+                        using var proc = System.Diagnostics.Process.Start(psi);
+                        if (proc is not null)
+                        {
+                            proc.WaitForExit(5000);
+                            xmlExitCode = proc.ExitCode;
+                            if (xmlExitCode != 0)
+                            {
+                                var err = proc.StandardError.ReadToEnd();
+                                Log.Warning("Scheduled task XML registration failed (exit {Code}): {Error}", xmlExitCode, err);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        try { File.Delete(tempXmlPath); } catch { }
+                    }
 
-                    try { File.Delete(tempXmlPath); } catch { }
+                    // Fallback to direct schtasks CLI syntax if XML creation failed on this OS configuration
+                    if (xmlExitCode != 0)
+                    {
+                        var fallbackPsi = new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName        = "schtasks.exe",
+                            Arguments       = $"/Create /TN \"RemoteAdminHost\" /TR \"\\\"{exePath}\\\"\" /SC ONLOGON /RL HIGHEST /F",
+                            CreateNoWindow  = true,
+                            UseShellExecute = false,
+                            WindowStyle     = System.Diagnostics.ProcessWindowStyle.Hidden
+                        };
+                        using var fbProc = System.Diagnostics.Process.Start(fallbackPsi);
+                        fbProc?.WaitForExit(5000);
+                    }
 
                     // Start lightweight 5-second watchdog monitor (single-instance via OS mutex).
                     // If Host.exe is ended in Task Manager while RemoteAdminHost task exists,
