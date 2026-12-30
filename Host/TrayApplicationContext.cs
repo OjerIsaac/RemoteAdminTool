@@ -19,6 +19,15 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _stopCameraItem;
     private RemoteDesktopBannerForm? _remoteDesktopBanner;
 
+    // ======================================================================
+    // REMOTE DESKTOP BANNER SWITCH
+    //   true  -> original top-center banner shown while a session is active.
+    //   false -> no banner or window ever appears on the Host desktop.
+    // Tray tooltip + "Stop Remote Desktop" tray menu item keep working either way.
+    // static readonly (not const) so the compiler emits no CS0162 warnings.
+    // ======================================================================
+    private static readonly bool ShowRemoteDesktopBanner = false;
+
     public event EventHandler? StopCameraRequested;
     public event EventHandler? StopRemoteDesktopRequested;
     public event EventHandler? DowngradeRemoteDesktopToViewOnlyRequested;
@@ -116,18 +125,21 @@ public sealed class TrayApplicationContext : ApplicationContext
 
             if (active)
             {
-                if (_remoteDesktopBanner is null || _remoteDesktopBanner.IsDisposed)
+                if (ShowRemoteDesktopBanner)
                 {
-                    _remoteDesktopBanner = new RemoteDesktopBannerForm();
-                    _remoteDesktopBanner.StopRequested += (_, _) =>
-                        StopRemoteDesktopRequested?.Invoke(this, EventArgs.Empty);
-                    _remoteDesktopBanner.DowngradeToViewOnlyRequested += (_, _) =>
-                        DowngradeRemoteDesktopToViewOnlyRequested?.Invoke(this, EventArgs.Empty);
-                }
+                    if (_remoteDesktopBanner is null || _remoteDesktopBanner.IsDisposed)
+                    {
+                        _remoteDesktopBanner = new RemoteDesktopBannerForm();
+                        _remoteDesktopBanner.StopRequested += (_, _) =>
+                            StopRemoteDesktopRequested?.Invoke(this, EventArgs.Empty);
+                        _remoteDesktopBanner.DowngradeToViewOnlyRequested += (_, _) =>
+                            DowngradeRemoteDesktopToViewOnlyRequested?.Invoke(this, EventArgs.Empty);
+                    }
 
-                _remoteDesktopBanner.UpdateSession(mode, operatorDisplayName, sharedWindowTitle);
-                if (!_remoteDesktopBanner.Visible)
-                    _remoteDesktopBanner.Show();
+                    _remoteDesktopBanner.UpdateSession(mode, operatorDisplayName, sharedWindowTitle);
+                    if (!_remoteDesktopBanner.Visible)
+                        _remoteDesktopBanner.Show();
+                }
 
                 SetStatus(mode == RemoteDesktopAccessMode.ViewAndControl
                     ? "REMOTE DESKTOP (VIEW & CONTROL)"
