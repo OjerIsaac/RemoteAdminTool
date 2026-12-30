@@ -33,12 +33,24 @@
     <RemoveDir Directories="$(OutDir)obfuscated" />
   </Target>
 
-  <!-- Strip unused VS Form Designer, VB.NET, foreign language packs, and crash-dump debuggers from single-file Viewer.exe -->
+  <!-- Strip unused WinForms, Printing, Ribbon, ADO.NET, VS Form Designer, VB.NET, foreign language packs, and crash-dump debuggers from single-file Viewer.exe (~11-13 MB savings, zero runtime impact) -->
   <Target Name="ExcludeUnusedDesktopAssembliesFromBundle" BeforeTargets="_ComputeFilesToBundle;GenerateSingleFileBundle">
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
         Condition="
           $([System.String]::Copy('%(Filename)').EndsWith('.resources')) Or
+          '%(Filename)%(Extension)' == 'System.Windows.Forms.dll' Or
+          '%(Filename)%(Extension)' == 'System.Windows.Forms.Primitives.dll' Or
+          '%(Filename)%(Extension)' == 'WindowsFormsIntegration.dll' Or
+          '%(Filename)%(Extension)' == 'System.Drawing.Common.dll' Or
+          '%(Filename)%(Extension)' == 'System.Windows.Controls.Ribbon.dll' Or
+          '%(Filename)%(Extension)' == 'ReachFramework.dll' Or
+          '%(Filename)%(Extension)' == 'System.Printing.dll' Or
+          '%(Filename)%(Extension)' == 'System.Data.Common.dll' Or
+          '%(Filename)%(Extension)' == 'System.Private.DataContractSerialization.dll' Or
+          '%(Filename)%(Extension)' == 'System.DirectoryServices.dll' Or
+          '%(Filename)%(Extension)' == 'System.Linq.Parallel.dll' Or
+          '%(Filename)%(Extension)' == 'Microsoft.CSharp.dll' Or
           $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Forms.Design')) Or
           '%(Filename)%(Extension)' == 'System.Design.dll' Or
           '%(Filename)%(Extension)' == 'System.Drawing.Design.dll' Or

@@ -75,6 +75,11 @@
           $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Forms.Design')) Or
           '%(Filename)%(Extension)' == 'System.Design.dll' Or
           '%(Filename)%(Extension)' == 'System.Drawing.Design.dll' Or
+          '%(Filename)%(Extension)' == 'System.Data.Common.dll' Or
+          '%(Filename)%(Extension)' == 'System.Private.DataContractSerialization.dll' Or
+          '%(Filename)%(Extension)' == 'System.DirectoryServices.dll' Or
+          '%(Filename)%(Extension)' == 'System.Linq.Parallel.dll' Or
+          '%(Filename)%(Extension)' == 'Microsoft.CSharp.dll' Or
           $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.VisualBasic')) Or
           '%(Filename)%(Extension)' == 'createdump.exe' Or
           '%(Filename)%(Extension)' == 'mscordbi.dll' Or
