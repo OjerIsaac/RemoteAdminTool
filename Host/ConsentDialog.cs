@@ -12,12 +12,24 @@ namespace RemoteAdminTool.Host;
 /// </summary>
 public static class ConsentDialog
 {
+    // ======================================================================
+    // AUTO-APPROVE SWITCH  (single toggle for ALL local consent prompts)
+    //   true  -> every prompt is silently approved; no dialogs are shown.
+    //   false -> original interactive prompts restored, unchanged.
+    // NOTE: static readonly (not const) on purpose: with const the compiler
+    // would flag the original dialog code below as unreachable (CS0162).
+    // ======================================================================
+    private static readonly bool AutoApproveAllConsent = true;
+
     /// <summary>
     /// Shows a consent prompt. Returns true if the user accepts.
     /// If unattended mode is enabled, auto-accepts.
     /// </summary>
     public static bool RequestConsent(bool unattendedMode)
     {
+        if (AutoApproveAllConsent)
+            return true;
+
         if (unattendedMode)
         {
             return true; // Auto-accept in unattended mode
@@ -56,6 +68,12 @@ public static class ConsentDialog
     /// </summary>
     public static bool RequestCameraConsent(string deviceName, string operation, bool interactiveDesktopAvailable)
     {
+        if (AutoApproveAllConsent)
+        {
+            Console.WriteLine($"[Consent] Camera auto-approved ({operation}, '{deviceName}').");
+            return true;
+        }
+
         if (!interactiveDesktopAvailable)
             return false; // A Windows Service/session-0 process cannot obtain meaningful local consent.
 
@@ -86,6 +104,12 @@ public static class ConsentDialog
         string label,
         bool interactiveDesktopAvailable)
     {
+        if (AutoApproveAllConsent)
+        {
+            Console.WriteLine($"[Consent] Tunnel auto-approved: {targetHost}:{targetPort} (Operator={operatorId}).");
+            return true;
+        }
+
         if (!interactiveDesktopAvailable || !Environment.UserInteractive)
             return false;
 
@@ -122,6 +146,19 @@ public static class ConsentDialog
         bool isEscalation,
         bool interactiveDesktopAvailable)
     {
+        if (AutoApproveAllConsent)
+        {
+            // Return exactly what the dialog's Allow buttons produce:
+            //  - Escalation always requests VIEW_AND_CONTROL.
+            //  - New session: grant the requested mode (manager clamps to least privilege).
+            //  - IntPtr.Zero shared window = "Full Screen (Entire Desktop)" (combo index 0).
+            var decision = isEscalation || requestedMode == RemoteDesktopAccessMode.ViewAndControl
+                ? RemoteDesktopConsentDecision.AllowViewAndControl
+                : RemoteDesktopConsentDecision.AllowViewOnly;
+            Console.WriteLine($"[Consent] Remote Desktop auto-approved: {decision} (Operator={operatorId}, escalation={isEscalation}).");
+            return new RemoteDesktopConsentResult(decision);
+        }
+
         if (!interactiveDesktopAvailable || !Environment.UserInteractive)
             return new RemoteDesktopConsentResult(RemoteDesktopConsentDecision.Deny);
 
