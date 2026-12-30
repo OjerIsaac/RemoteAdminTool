@@ -235,6 +235,8 @@ public sealed class HostAgent
         try
         {
             using var stopEvent = new EventWaitHandle(false, EventResetMode.ManualReset, @"Global\RemoteAdminTool_Host_StopSignal");
+            // Ensure any leftover signal from replacing an older Host build is cleared before waiting
+            stopEvent.Reset();
             await Task.Run(() => stopEvent.WaitOne(), ct);
             await SendDisconnectAndCloseAsync();
             Environment.Exit(0);

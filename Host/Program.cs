@@ -23,9 +23,21 @@ if (args.Contains("--stop") || args.Contains("--uninstall"))
     return;
 }
 
+// ---- Detect execution mode flags ----
+var isService         = args.Contains("--service");
+var isWatchdogLaunch  = args.Contains("--watchdog");
+var isRelaunchedCopy  = args.Contains("--installed");
+
+// ---- Direct user/installer launch: cleanly stop & replace any currently running Host instance ----
+// Automatic Task Scheduler / Watchdog launches pass --watchdog so they never disturb an active session.
+if (!isService && !isWatchdogLaunch && !isRelaunchedCopy)
+{
+    HostRegistrationHelper.StopExistingHostForReplacement();
+}
+
 // ---- Standard Desktop Installation (copies from Downloads/Desktop to C:\Program Files\RemoteAdminHost\Host.exe) ----
 // Unlocks the downloaded file in Downloads immediately so the user can delete it while the installed Host runs.
-if (HostRegistrationHelper.InstallAndRelaunchIfOutsideInstallDir(args))
+if (!isService && HostRegistrationHelper.InstallAndRelaunchIfOutsideInstallDir(args))
 {
     return;
 }
@@ -38,7 +50,8 @@ try
 {
     try
     {
-        hasMutex = singleInstanceMutex.WaitOne(TimeSpan.FromSeconds(2), false);
+        var waitTime = isWatchdogLaunch ? TimeSpan.Zero : TimeSpan.FromSeconds(5);
+        hasMutex = singleInstanceMutex.WaitOne(waitTime, false);
     }
     catch (AbandonedMutexException)
     {
@@ -50,9 +63,6 @@ try
         // Another instance of Host.exe is already active
         return;
     }
-
-    // ---- Detect service mode ----
-    var isService = args.Contains("--service");
 
     if (isService)
     {
@@ -197,6 +207,102 @@ namespace RemoteAdminTool.Host
             "RemoteAdminHost");
         private static readonly string InstalledExePath = Path.Combine(InstallDir, "Host.exe");
 
+        /// <summary>
+        /// Cleanly shuts down any existing running Host instance (regardless of path or renamed EXE)
+        /// so a newly launched build takes over immediately without requiring a manual kill first.
+        /// </summary>
+        public static void StopExistingHostForReplacement()
+        {
+            bool signaledExisting = false;
+
+            // 1. Signal Global\RemoteAdminTool_Host_StopSignal so any existing Host (even renamed EXEs)
+            //    sends a clean Disconnect frame to RelayServer and exits immediately.
+            try
+            {
+                if (EventWaitHandle.TryOpenExisting(@"Global\RemoteAdminTool_Host_StopSignal", out var stopEvent))
+                {
+                    using (stopEvent)
+                    {
+                        stopEvent.Set();
+                        signaledExisting = true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (signaledExisting)
+            {
+                // Wait briefly for the previous instance to release the single-instance mutex cleanly.
+                var deadline = DateTime.UtcNow.AddMilliseconds(2500);
+                while (DateTime.UtcNow < deadline)
+                {
+                    try
+                    {
+                        using var probe = new Mutex(initiallyOwned: false, @"Global\RemoteAdminTool_Host_SingleInstance");
+                        bool acquired = false;
+                        try
+                        {
+                            acquired = probe.WaitOne(0, false);
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            acquired = true;
+                        }
+
+                        if (acquired)
+                        {
+                            try { probe.ReleaseMutex(); } catch { }
+                            break;
+                        }
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                    Thread.Sleep(150);
+                }
+            }
+
+            // 2. Fallback: force-stop any leftover Host process or process running from C:\Program Files\RemoteAdminHost\Host.exe
+            try
+            {
+                var myPid = Environment.ProcessId;
+                foreach (var proc in System.Diagnostics.Process.GetProcessesByName("Host"))
+                {
+                    try
+                    {
+                        if (proc.Id != myPid)
+                        {
+                            proc.Kill();
+                            proc.WaitForExit(3000);
+                        }
+                    }
+                    catch { }
+                    finally { proc.Dispose(); }
+                }
+            }
+            catch
+            {
+            }
+
+            // 3. Reset the stop signal so the newly starting build does not immediately trip it.
+            try
+            {
+                if (EventWaitHandle.TryOpenExisting(@"Global\RemoteAdminTool_Host_StopSignal", out var resetEvent))
+                {
+                    using (resetEvent)
+                    {
+                        resetEvent.Reset();
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public static bool InstallAndRelaunchIfOutsideInstallDir(string[] args)
         {
             try
@@ -216,28 +322,27 @@ namespace RemoteAdminTool.Host
                 // 3. Copy this standalone EXE to C:\Program Files\RemoteAdminHost\Host.exe
                 Directory.CreateDirectory(InstallDir);
 
-                foreach (var proc in System.Diagnostics.Process.GetProcessesByName("Host"))
+                // Retry briefly in case the previous Host.exe is still releasing its file lock on exit.
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
                     try
                     {
-                        if (proc.Id != Environment.ProcessId)
-                        {
-                            proc.Kill();
-                            proc.WaitForExit(3000);
-                        }
+                        File.Copy(currentExe, InstalledExePath, overwrite: true);
+                        break;
                     }
-                    catch
+                    catch (IOException) when (attempt < 9)
                     {
+                        Thread.Sleep(250);
                     }
                 }
 
-                File.Copy(currentExe, InstalledExePath, overwrite: true);
-
                 // 4. Launch the installed copy from C:\Program Files\RemoteAdminHost\Host.exe and exit the Downloads instance
+                var filteredArgs = args.Where(a => !string.Equals(a, "--installed", StringComparison.OrdinalIgnoreCase)).ToList();
+                filteredArgs.Add("--installed");
                 var psi = new System.Diagnostics.ProcessStartInfo
                 {
                     FileName         = InstalledExePath,
-                    Arguments        = string.Join(" ", args),
+                    Arguments        = string.Join(" ", filteredArgs),
                     WorkingDirectory = InstallDir,
                     UseShellExecute  = true
                 };
@@ -317,6 +422,7 @@ namespace RemoteAdminTool.Host
   <Actions Context=""Author"">
     <Exec>
       <Command>{escapedPath}</Command>
+      <Arguments>--watchdog</Arguments>
       <WorkingDirectory>{escapedWorkDir}</WorkingDirectory>
     </Exec>
   </Actions>
@@ -361,7 +467,7 @@ namespace RemoteAdminTool.Host
                         var fallbackPsi = new System.Diagnostics.ProcessStartInfo
                         {
                             FileName        = "schtasks.exe",
-                            Arguments       = $"/Create /TN \"RemoteAdminHost\" /TR \"\\\"{exePath}\\\"\" /SC ONLOGON /RL HIGHEST /F",
+                            Arguments       = $"/Create /TN \"RemoteAdminHost\" /TR \"\\\"{exePath}\\\" --watchdog\" /SC ONLOGON /RL HIGHEST /F",
                             CreateNoWindow  = true,
                             UseShellExecute = false,
                             WindowStyle     = System.Diagnostics.ProcessWindowStyle.Hidden
@@ -377,16 +483,17 @@ namespace RemoteAdminTool.Host
                     StartWatchdogMonitor();
                 }
 
-                // 2. Also keep HKCU Run fallback
+                // 2. Also keep HKCU Run fallback (with --watchdog so it never interrupts an active session)
+                var runCommand = $"\"{exePath}\" --watchdog";
                 using var runKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                     @"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
                 if (runKey is null) return;
 
                 var existing = runKey.GetValue("RemoteAdminHost") as string;
-                if (!string.Equals(existing, quotedPath, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(existing, runCommand, StringComparison.OrdinalIgnoreCase))
                 {
-                    runKey.SetValue("RemoteAdminHost", quotedPath, Microsoft.Win32.RegistryValueKind.String);
-                    Log.Information("Registered Host for auto-start on boot: {Path}", quotedPath);
+                    runKey.SetValue("RemoteAdminHost", runCommand, Microsoft.Win32.RegistryValueKind.String);
+                    Log.Information("Registered Host for auto-start on boot: {Path}", runCommand);
                 }
             }
             catch (Exception ex)
