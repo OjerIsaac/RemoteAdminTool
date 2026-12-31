@@ -27,7 +27,34 @@ namespace RemoteAdminTool.Host.WebWorkspace;
 /// </summary>
 public sealed class HostWebWorkspaceService : IDisposable
 {
+    public static readonly TimeSpan DefaultSessionLifetime = TimeSpan.FromHours(4);
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(3) };
+
+    private const string SameWindowPopupScript = """
+        (function() {
+            if (window.__ratWsGuard) return;
+            window.__ratWsGuard = true;
+            const origOpen = window.open;
+            window.open = function(url) {
+                try {
+                    if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
+                        window.location.assign(url.trim());
+                        return window;
+                    }
+                } catch {}
+                return null;
+            };
+            document.addEventListener('click', function(e) {
+                try {
+                    const a = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
+                    if (a && a.href && /^https?:\/\//i.test(a.href)) {
+                        e.preventDefault();
+                        window.location.assign(a.href);
+                    }
+                } catch {}
+            }, true);
+        })();
+        """;
 
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _cdpSendLock = new(1, 1);
@@ -39,6 +66,8 @@ public sealed class HostWebWorkspaceService : IDisposable
     private string _pageTitle = "Web Workspace";
     private int _viewportWidth = 960;
     private int _viewportHeight = 680;
+    private double _pageScaleFactor = 1.0;
+    private double _offsetTop;
     private volatile bool _isActive;
     private volatile bool _inputEnabled = true;
     private int _mouseButtonsMask;
@@ -166,6 +195,8 @@ public sealed class HostWebWorkspaceService : IDisposable
                 _pageTitle = "Web Workspace";
                 _viewportWidth = Math.Max(320, winW - 16);
                 _viewportHeight = Math.Max(240, winH - 40);
+                _pageScaleFactor = 1.0;
+                _offsetTop = 0.0;
                 _inputEnabled = true;
                 _mouseButtonsMask = 0;
                 _cdpCommandId = 0;
@@ -187,12 +218,16 @@ public sealed class HostWebWorkspaceService : IDisposable
                 }
             };
 
-            // Start CDP receive loop & frame sender loop
+            // Start CDP receive loop, frame sender loop, and 4-hour consent expiry watcher
             _ = Task.Run(() => CdpReceiveLoopAsync(workspaceId, ws, sessionCts.Token));
             _ = Task.Run(() => FrameSenderLoopAsync(frameChannel.Reader, sendFrameAsync, sessionCts.Token));
+            _ = Task.Run(() => MonitorSessionExpiryAsync(workspaceId, sessionCts.Token));
 
-            // Enable Page domain + start hardware-accelerated screencast
+            // Enable Page domain, harden downloads/popups, and start hardware-accelerated screencast
             await SendCdpCommandAsync("Page.enable", null, sessionCts.Token);
+            await SendCdpCommandAsync("Page.setDownloadBehavior", new { behavior = "deny" }, sessionCts.Token);
+            await SendCdpCommandAsync("Page.addScriptToEvaluateOnNewDocument", new { source = SameWindowPopupScript }, sessionCts.Token);
+            await SendCdpCommandAsync("Runtime.evaluate", new { expression = SameWindowPopupScript }, sessionCts.Token);
             await SendCdpCommandAsync("Page.startScreencast", new
             {
                 format = "jpeg",
@@ -230,14 +265,18 @@ public sealed class HostWebWorkspaceService : IDisposable
 
         try
         {
+            double scale = _pageScaleFactor > 0.01 ? _pageScaleFactor : 1.0;
+            double cx = Math.Max(0, input.X / scale);
+            double cy = Math.Max(0, (input.Y - _offsetTop) / scale);
+
             switch (input.Kind)
             {
                 case WebWorkspaceInputKind.MouseMove:
                     await SendCdpCommandAsync("Input.dispatchMouseEvent", new
                     {
                         type = "mouseMoved",
-                        x = input.X,
-                        y = input.Y,
+                        x = cx,
+                        y = cy,
                         modifiers = input.Modifiers,
                         buttons = _mouseButtonsMask
                     }, ct);
@@ -250,8 +289,8 @@ public sealed class HostWebWorkspaceService : IDisposable
                     await SendCdpCommandAsync("Input.dispatchMouseEvent", new
                     {
                         type = "mousePressed",
-                        x = input.X,
-                        y = input.Y,
+                        x = cx,
+                        y = cy,
                         button = btnName,
                         buttons = _mouseButtonsMask,
                         clickCount = Math.Clamp(input.ClickCount, 1, 3),
@@ -267,8 +306,8 @@ public sealed class HostWebWorkspaceService : IDisposable
                     await SendCdpCommandAsync("Input.dispatchMouseEvent", new
                     {
                         type = "mouseReleased",
-                        x = input.X,
-                        y = input.Y,
+                        x = cx,
+                        y = cy,
                         button = btnName,
                         buttons = _mouseButtonsMask,
                         clickCount = 1,
@@ -281,8 +320,8 @@ public sealed class HostWebWorkspaceService : IDisposable
                     await SendCdpCommandAsync("Input.dispatchMouseEvent", new
                     {
                         type = "mouseWheel",
-                        x = input.X,
-                        y = input.Y,
+                        x = cx,
+                        y = cy,
                         deltaX = input.DeltaX,
                         deltaY = input.DeltaY,
                         modifiers = input.Modifiers
@@ -317,12 +356,10 @@ public sealed class HostWebWorkspaceService : IDisposable
                 case WebWorkspaceInputKind.TextInput:
                     if (!string.IsNullOrEmpty(input.Text))
                     {
-                        await SendCdpCommandAsync("Input.dispatchKeyEvent", new
+                        // Input.insertText is cleaner & more reliable across React/Slack/Google Docs editors
+                        await SendCdpCommandAsync("Input.insertText", new
                         {
-                            type = "char",
-                            text = input.Text,
-                            unmodifiedText = input.Text,
-                            modifiers = input.Modifiers
+                            text = input.Text
                         }, ct);
                     }
                     break;
@@ -549,6 +586,10 @@ public sealed class HostWebWorkspaceService : IDisposable
                         vw = (int)Math.Round(dwVal);
                     if (meta.TryGetProperty("deviceHeight", out var dh) && dh.TryGetDouble(out var dhVal) && dhVal > 0)
                         vh = (int)Math.Round(dhVal);
+                    if (meta.TryGetProperty("pageScaleFactor", out var psf) && psf.TryGetDouble(out var psfVal) && psfVal > 0.01)
+                        _pageScaleFactor = psfVal;
+                    if (meta.TryGetProperty("offsetTop", out var ot) && ot.TryGetDouble(out var otVal) && otVal >= 0)
+                        _offsetTop = otVal;
                 }
 
                 _viewportWidth = vw;
@@ -658,6 +699,20 @@ public sealed class HostWebWorkspaceService : IDisposable
         StateChanged?.Invoke(this, (_isActive, _activeOperatorDisplayName, _currentUrl, _inputEnabled));
     }
 
+    private async Task MonitorSessionExpiryAsync(Guid workspaceId, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(DefaultSessionLifetime, ct);
+            if (_isActive && _activeWorkspaceId == workspaceId)
+            {
+                await HandleExternalClosureAsync(workspaceId,
+                    $"Web Workspace consent expired after {(int)DefaultSessionLifetime.TotalHours} hours.");
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
     private static async Task<(Process? Proc, string? WsUrl)> LaunchAndConnectAsync(
         string browserPath, string profileDir, int debugPort,
         int winX, int winY, int winW, int winH, string safeUrl, CancellationToken ct)
@@ -672,6 +727,9 @@ public sealed class HostWebWorkspaceService : IDisposable
             "--disable-sync",
             "--disable-default-apps",
             "--disable-background-mode",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--deny-permission-prompts",
             "--disable-features=msEdgeSidebarV2",
             $"--window-position={winX},{winY}",
             $"--window-size={winW},{winH}",
