@@ -791,6 +791,43 @@ Trigger a **Manual Deploy / Restart** on your Render Web Service so `RelayServer
 
 ---
 
+## Part 12: Building Lightweight MSI & Web Setup Installers (~2-3 MB)
+
+Instead of sending the ~39 MB standalone `Host.exe` (which bundles the full .NET 8 runtime inside it), you can build a **~2-3 MB installer** with zero code changes using WiX Toolset v5.
+
+### What It Produces
+Running the MSI builder creates a turnkey folder inside `dist\<today-date>\msi_...\`:
+1. **`Install_Host_On_Client_PC.exe` (~2.7 MB - Send & Double-Click on Client PCs)**:
+   - Automatically checks if Microsoft **.NET 8 Windows Desktop Runtime (x64)** is already installed on the PC.
+   - If missing, it downloads and silently installs the **official Microsoft-signed runtime** from `microsoft.com` once (~15-20 seconds), then installs and starts `Host.exe` automatically.
+   - If already installed, it skips the download and finishes in ~2 seconds.
+2. **`Viewer.exe`** *(copied automatically in Sub-Admin builds)* - Open on the **Admin PC** to log in and control machines.
+3. **`README_FOR_SUBADMIN.txt`** - The exact same Sub-Admin login & 10-feature guide (updated with MSI install/uninstall notes).
+4. **`IT_MSI_Only\RemoteAdminHost.msi` (~1.0 MB - For IT Admins / Intune / GPO)**:
+   - Pure Windows Installer `.msi` tucked in a subfolder so everyday users never confuse it with the 1-click installer (`msiexec /i RemoteAdminHost.msi /qn`).
+   - Registers cleanly in **Windows Settings -> Apps** (uninstalling automatically runs `Host.exe --stop` to remove the watchdog and stop the agent cleanly).
+
+### Commands
+
+- **For Local Dev Testing (uses your `.env` dev keys):**
+  ```powershell
+  .\DevBuildMsiHost.bat
+  ```
+  Output: `dist\<today-date>\msi_dev\Install_Host_On_Client_PC.exe`, `README_FOR_SUBADMIN.txt`, and `IT_MSI_Only\RemoteAdminHost.msi`
+
+- **For a Sub-Admin / Client:**
+  ```powershell
+  .\BuildMsiForSubAdmin.bat
+  ```
+  Prompts for **Sub-Admin / Company Name**, **License Key**, **Host Token**, and **Admin Token** (copied from Viewer -> Tenants -> Details).
+  Output: `dist\<today-date>\msi_<Name>_<KeyPrefix>\` (includes `Viewer.exe`, `Install_Host_On_Client_PC.exe`, `README_FOR_SUBADMIN.txt`, `<Name>_Lightweight_Package.zip`, and `IT_MSI_Only\RemoteAdminHost.msi`).
+
+> **First-Time Auto-Setup:** On the very first run, the script automatically installs the WiX v5 global `.NET` tool (`wix`) and its Bal/Netfx extensions, plus caches Microsoft's official `.NET 8 Desktop Runtime` metadata under `installer\.cache\` so future builds take seconds.
+
+> **Auto-Update Note:** Existing PCs that only ever ran the old 39 MB self-contained `Host.exe` do not have system-wide `.NET 8 Desktop Runtime` installed. Keep GitHub Releases `HOST_DOWNLOAD_URL` pointing to the self-contained `Host.exe` until all machines have been installed with `RemoteAdminHostSetup.exe` / `RemoteAdminHost.msi`.
+
+---
+
 ## Security Notes (Know What Protects You)
 
 | Protection | What it does |
@@ -815,10 +852,12 @@ Trigger a **Manual Deploy / Restart** on your Render Web Service so `RelayServer
 | Log out | Click red **Logout** button |
 | Set up local dev keys for Host | `.\MakeDevHostKey.ps1 -LicenseKey <Key> -HostToken <Token>` |
 | Rebuild Host for local dev | Double-click `DevBuildHost.bat` (keys preserved in `dist\<date>\host_dev\`) |
+| Build Lightweight MSI for local dev (~2-3 MB) | Double-click `DevBuildMsiHost.bat` (outputs to `dist\<date>\msi_dev\`) |
 | Stop running Host process | Double-click `KillHost.bat` |
 | Create a sub-admin | Tenants → + New |
 | Get sub-admin credentials anytime | Tenants → Details |
-| Build Host for a sub-admin | Double-click `BuildHostForSubAdmin.bat` → paste License Key → paste Host Token |
+| Build Host for a sub-admin (standalone ~39 MB) | Double-click `BuildHostForSubAdmin.bat` → paste License Key → paste Host Token |
+| Build Lightweight MSI for a sub-admin (~2-3 MB) | Double-click `BuildMsiForSubAdmin.bat` → paste Name, License Key, Host Token (outputs to `dist\<date>\msi_<Name>_<Key>\`) |
 | Files to send sub-admin | Package in `dist\<date>\subadmin_<Key>\` + Admin Token |
 | Suspend a sub-admin | Tenants → Suspend |
 | Resume a sub-admin | Tenants → Resume |

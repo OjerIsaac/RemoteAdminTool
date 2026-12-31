@@ -142,4 +142,7 @@ dev-cert.pfx
 backups/
 *.sql
 
+## WiX installer cached runtime metadata
+installer/.cache/
+
 AGENTS.md
