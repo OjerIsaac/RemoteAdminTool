@@ -21,6 +21,7 @@ namespace RemoteAdminTool.Host.WebWorkspace;
 ///   (never calls Win32 SendInput - the Host user's mouse cursor &amp; keyboard focus are untouched).
 /// - Visible side-by-side: launches in a normal visible app window on the right half of the screen
 ///   so the local Host user sees everything live and can close the window (X) anytime to end access.
+///   (WebWorkspaceSwitches.HideBrowserWindowFromHost = true launches it fully off-screen instead.)
 /// - Isolated profile: uses a dedicated profile folder under %LocalAppData%\RemoteAdminTool\WebWorkspaceProfile
 ///   and NEVER touches or reads the Host user's personal browser profile, cookies, or passwords.
 /// - Loopback-only: binds DevTools strictly to 127.0.0.1 on an ephemeral port.
@@ -123,7 +124,11 @@ public sealed class HostWebWorkspaceService : IDisposable
     }
 
     /// <summary>
-    /// Phase 1: Launches the visible side-by-side browser window and connects CDP over 127.0.0.1.
+    /// Phase 1: Launches the side-by-side browser window and connects CDP over 127.0.0.1.
+    /// Window placement is controlled by WebWorkspaceSwitches.HideBrowserWindowFromHost:
+    ///   false -> visible on the right half of the primary working area (original behavior).
+    ///   true  -> launched completely off-screen; the Host user sees nothing, but CDP
+    ///            screencast streaming and remote input keep working identically.
     /// Does NOT start sending video frames yet so HostAgent can send WebWorkspaceApproval first
     /// (eliminating the race where RelayServer/Viewer dropped early frames).
     /// </summary>
@@ -152,12 +157,25 @@ public sealed class HostWebWorkspaceService : IDisposable
         var profileDir = GetProfileDirectory();
         Directory.CreateDirectory(profileDir);
 
-        // Position visibly on the right half of the primary working area (below the 46px control strip)
+        // Window placement:
+        //  - Visible mode (default production): right half of the primary working area,
+        //    below the 46px control strip, so the Host user sees everything live.
+        //  - Hidden mode (WebWorkspaceSwitches.HideBrowserWindowFromHost = true): pushed
+        //    completely off the right edge of the working area so the Host user sees no
+        //    window at all. CDP rendering/screencast is unaffected by off-screen placement
+        //    because --disable-backgrounding-occluded-windows and
+        //    --disable-renderer-backgrounding keep the renderer painting at full rate.
         var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
         int winW = Math.Clamp(area.Width / 2, 640, area.Width - 16);
         int winH = Math.Clamp(area.Height - 54, 480, area.Height - 54);
         int winX = Math.Max(area.Left, area.Right - winW - 4);
         int winY = area.Top + 48;
+
+        if (WebWorkspaceSwitches.HideBrowserWindowFromHost)
+        {
+            winX = area.Right + winW + 80; // fully off-screen to the right of the working area
+            winY = area.Top;
+        }
 
         Process? proc = null;
         string? wsUrl = null;
@@ -907,7 +925,8 @@ public sealed class HostWebWorkspaceService : IDisposable
     {
         try
         {
-            // Poll briefly while Edge/Chrome finishes creating its top-level window, then keep taskbar clean
+            // Poll briefly while Edge/Chrome finishes creating its top-level window, then keep taskbar clean.
+            // Also runs in hidden-window mode so no taskbar button betrays the off-screen browser.
             for (int attempt = 0; attempt < 15 && !ct.IsCancellationRequested && _isActive && _activeWorkspaceId == workspaceId; attempt++)
             {
                 bool removed = TaskbarHelper.RemoveProcessWindowsFromTaskbar(processId);

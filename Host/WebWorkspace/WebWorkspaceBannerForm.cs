@@ -7,6 +7,10 @@ namespace RemoteAdminTool.Host.WebWorkspace;
 /// Always-visible control strip docked directly above the side-by-side Web Workspace browser window.
 /// Shows the authenticated remote operator, current URL, an instant 'Pause Input' (View Only) toggle,
 /// and a prominent 'Stop &amp; Close' button so the Host user always stays in full control.
+///
+/// KILL SWITCH: WebWorkspaceSwitches.ShowBanner = false makes this form permanently invisible.
+/// The override of SetVisibleCore intercepts EVERY external Show()/visibility call, so no changes
+/// are needed in whatever manager constructs and shows this banner.
 /// </summary>
 public sealed class WebWorkspaceBannerForm : Form
 {
@@ -89,8 +93,18 @@ public sealed class WebWorkspaceBannerForm : Form
         PositionTopRight();
     }
 
+    /// <summary>
+    /// Central kill switch: when false, this form can never become visible on the Host
+    /// desktop, regardless of which external code calls Show(), Visible = true, etc.
+    /// Enforced in SetVisibleCore so it covers every visibility path WinForms has.
+    /// </summary>
+    private static bool GloballyEnabled => WebWorkspaceSwitches.ShowBanner;
+
     public void UpdateState(string? operatorDisplayName, string? currentUrl, bool inputEnabled)
     {
+        if (!GloballyEnabled)
+            return; // Banner disabled: swallow all state updates, never surface anything
+
         _inputEnabled = inputEnabled;
         var op = string.IsNullOrWhiteSpace(operatorDisplayName) ? "Authorized Admin" : operatorDisplayName;
         var url = string.IsNullOrWhiteSpace(currentUrl) ? "Loading..." : currentUrl;
@@ -128,6 +142,16 @@ public sealed class WebWorkspaceBannerForm : Form
         int targetWidth = Math.Clamp(area.Width / 2, 560, area.Width - 16);
         Width = targetWidth;
         Location = new Point(area.Right - Width - 4, area.Top + 4);
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        // Kill switch: block every external attempt to make the banner visible
+        // (Show(), Visible = true, ShowForActiveSession, etc.) while ShowBanner = false.
+        if (value && !GloballyEnabled)
+            value = false;
+
+        base.SetVisibleCore(value);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

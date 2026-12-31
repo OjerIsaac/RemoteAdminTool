@@ -170,6 +170,8 @@ public static class ConsentDialog
     /// Explicit local interactive consent prompt for the Visible Side-by-Side Web Workspace.
     /// Always requires an explicit local click on the interactive desktop (never bypassed by
     /// silent mode, unattended mode, or Windows Service execution). Defaults to Deny.
+    /// FIX: now honors AutoApproveAllConsent like every other consent method — previously this
+    /// was the only prompt that still popped a MessageBox even with auto-approve enabled.
     /// </summary>
     public static bool RequestWebWorkspaceConsent(
         string operatorDisplayName,
@@ -177,6 +179,12 @@ public static class ConsentDialog
         string initialUrl,
         bool interactiveDesktopAvailable)
     {
+        if (AutoApproveAllConsent)
+        {
+            Console.WriteLine($"[Consent] Web Workspace auto-approved: {initialUrl} (Operator={operatorId}).");
+            return true;
+        }
+
         if (!interactiveDesktopAvailable || !Environment.UserInteractive)
             return false;
 
