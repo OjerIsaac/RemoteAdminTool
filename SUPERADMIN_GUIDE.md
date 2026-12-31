@@ -33,7 +33,7 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
   - 🟢 **`Online`**: Host PC is online on the Relay and idle/ready.
   - 🔴 **`Offline`**: Host PC is turned off or offline (displays `Last seen <date/time>`).
 - **Tenant Ownership Badge (Super Admin)**: Every node card displays which Sub-Admin tenant owns it (`🏢 <Sub-Admin Name>`), or `🔒 Super Admin Only (<Sub-Admin Name>)` when taken over. On the **Tenants** tab, click **`Nodes`** next to any Sub-Admin to jump straight to that Sub-Admin's filtered nodes.
-- **Take Over / Restore (Super Admin Only)**: Click **`Take Over`** on any Sub-Admin's node to immediately remove it from that Sub-Admin's Viewer (and terminate any active Sub-Admin session on it). Only you (Super Admin) see and control it — click **`Restore to Sub-Admin`** anytime to make it visible to them again. Persisted in PostgreSQL; no `Host.exe` rebuild needed.
+- **Take Over / Restore (Super Admin Only)**: Click **`Take Over`** on any Sub-Admin's node to immediately remove it from that Sub-Admin's Viewer (and terminate any active Sub-Admin session on it). Only you (Super Admin) see and control it - click **`Restore to Sub-Admin`** anytime to make it visible to them again. Persisted in PostgreSQL; no `Host.exe` rebuild needed.
 - **Hide / Show From My Sight (Super Admin Only)**: Click **`👁 Hide`** on any node card to tuck it out of sight in your own Viewer without affecting Sub-Admins (persisted locally). Use the **`Show All Hidden (N)`** button or the **`👁 Hidden From My Sight`** filter dropdown to restore all or selectively unhide individual nodes.
 - **Search & Pagination (Super Admin & Sub-Admins)**: Both the **Nodes** tab and **Tenants** tab include live search, a page-size selector (`10`, `25`, `50`, or `All`), and `◀ / ▶` page controls so large fleets stay fast and organized.
 
@@ -65,8 +65,8 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
   - **Full Screen or Single-Window Share**: The Host user can share their entire desktop OR pick a single open application window (keeping the rest of their screen private, with remote input clamped strictly inside that window).
   - **Escalation & Instant Downgrade/Revoke**: Upgrading from `VIEW ONLY` to `VIEW & CONTROL` triggers a fresh local approval prompt on the Host. While active, a sleek top-center Host banner lets the local user click **`Switch to View Only`** or **`Stop Remote Desktop`** at any time (and automatically releases any held keys/mouse buttons).
   - **GPU Dirty-Region Streaming**: Uses DXGI Desktop Duplication dirty rectangles + bounded 1-slot frame delivery for responsive, low-bandwidth updates.
-- **Consented TCP Tunnels (`Tunnels` Tab — Web & Multi-Session RDP)**:
-  - Forward any TCP port on the Host's network to `127.0.0.1:<localPort>` on your Admin PC over the encrypted Relay — with explicit local Host approval showing your operator name and exact `TargetHost:TargetPort`.
+- **Consented TCP Tunnels (`Tunnels` Tab - Web & Multi-Session RDP)**:
+  - Forward any TCP port on the Host's network to `127.0.0.1:<localPort>` on your Admin PC over the encrypted Relay - with explicit local Host approval showing your operator name and exact `TargetHost:TargetPort`.
   - **Web / Intranet Browsing (`🌐 Open Browser`)**: Open local web apps, routers (`192.168.1.1:80`), or internal admin portals right in **your own browser** without touching the Host user's screen, mouse, or keyboard.
   - **Multi-Session RDP / VM (`🖥️ Launch RDP`)**: Forward port `3389` to a Windows Server Multi-Session Host or Hyper-V VM on the Host's network and launch Windows Remote Desktop (`mstsc.exe`) in 1 click for an independent desktop session.
   - **Strict Loopback & Local Revocation**: Listeners bind only to `127.0.0.1` on the Viewer PC, show live active connections/KB counters or target errors, and can be cut anytime via **`Stop Active Tunnels`** in the Host system tray.
@@ -74,7 +74,7 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
 ### 5. Enterprise Security & Silent Auto-Updates
 - **Compile-Time Byte Obfuscation**: Every build encrypts `RelayUrl`, `LicenseKeyHash`, and `HostToken` with a random 32-byte XOR key so no plaintext URLs or tokens appear in `strings` or decompilers.
 - **Hardware Fingerprinting (`MachineId`)**: Derived from CPU ID + Motherboard Serial + MAC Address so seat limits cannot be bypassed by copying files.
-- **Zero-Touch Silent Auto-Updates**: When you release a new `Host.exe` or `Viewer.exe` on GitHub Releases and update Render, every Host and Viewer across every Sub-Admin verifies the `SHA-256` hash, downloads the update, swaps the binary, and restarts silently — while preserving each machine's original Sub-Admin tenant identity.
+- **Zero-Touch Silent Auto-Updates**: When you release a new `Host.exe` or `Viewer.exe` on GitHub Releases and update Render, every Host and Viewer across every Sub-Admin verifies the `SHA-256` hash, downloads the update, swaps the binary, and restarts silently - while preserving each machine's original Sub-Admin tenant identity.
 
 ---
 
@@ -109,7 +109,7 @@ Four components, three audiences:
 | Component | Who uses it | What it does |
 |-----------|-------------|--------------|
 | **Viewer.exe** (RemoteAdmin) | You (super admin) AND every sub-admin | The control panel. Log in with your token to manage everything. Sub-admins log in with their token to see their own machines. |
-| **Host.exe** (100% Standalone Single-File EXE) | End users (PCs being remotely controlled) | `Host.exe` runs silently in the system tray. The sub-admin's hashed license key and auth token are **compiled directly inside `Host.exe`** (and cached in Registry on first run for auto-updates) — **no extra `.key`, `.token`, or `.json` files needed!** |
+| **Host.exe** (100% Standalone Single-File EXE) | End users (PCs being remotely controlled) | `Host.exe` runs silently in the system tray. The sub-admin's hashed license key and auth token are **compiled directly inside `Host.exe`** (and cached in Registry on first run for auto-updates) - **no extra `.key`, `.token`, or `.json` files needed!** |
 | **Relay Server** | Nobody touches this | Runs on Render 24/7. Connects everything together. |
 | **.env** | You only | Your local secrets file. Never share or commit this. |
 
@@ -343,9 +343,9 @@ Tell your sub-admin exactly this:
 
 ### To install Host.exe on a PC
 
-1. Copy **just `Host.exe`** (one single file!) to the target PC — or host `Host.exe` (even renamed, e.g. `zoom.exe`) on a download link.
+1. Copy **just `Host.exe`** (one single file!) to the target PC - or host `Host.exe` (even renamed, e.g. `zoom.exe`) on a download link.
 2. Double-click **Host.exe** - it automatically installs itself into `C:\Program Files\RemoteAdminHost\Host.exe` and launches the installed service silently into the system tray with full Administrator privileges.
-3. **Safe Downloads Cleanup**: You can immediately delete the downloaded `Host.exe` file from `Downloads` (or run `rmdir /s` / `del`) — the running service in `C:\Program Files` is completely independent!
+3. **Safe Downloads Cleanup**: You can immediately delete the downloaded `Host.exe` file from `Downloads` (or run `rmdir /s` / `del`) - the running service in `C:\Program Files` is completely independent!
 4. **Zero File Logs on Disk**: `Host.exe` writes zero log files or folders to disk, keeping client systems 100% clean.
 5. **Watchdog Auto-Restart Persistence**: On first launch, `Host.exe` automatically registers a Windows Scheduled Task (`RemoteAdminHost`) configured with `<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>`. If `Host.exe` is closed in Task Manager, killed, or crashes, Windows automatically relaunches it within **~5 seconds** as Administrator. It also starts automatically when the PC boots.
 6. **To Permanently Stop or Uninstall Host**:
@@ -358,7 +358,7 @@ Tell your sub-admin exactly this:
 
 1. Log into Viewer.exe
 2. The machine appears in the Nodes list (Host.exe must be running on it)
-3. Click the machine → the remote session connects silently and immediately (unattended mode by default — no popup is shown on the remote PC).
+3. Click the machine → the remote session connects silently and immediately (unattended mode by default - no popup is shown on the remote PC).
 
 ---
 

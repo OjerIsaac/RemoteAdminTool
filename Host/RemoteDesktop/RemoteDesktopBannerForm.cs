@@ -99,14 +99,14 @@ public sealed class RemoteDesktopBannerForm : Form
         {
             BackColor = Color.FromArgb(60, 28, 38);
             _statusLabel.ForeColor = Color.FromArgb(249, 226, 175);
-            _statusLabel.Text = $"● REMOTE DESKTOP — VIEW & CONTROL · {op} · {scope}";
+            _statusLabel.Text = $"● REMOTE DESKTOP - VIEW & CONTROL · {op} · {scope}";
             _viewOnlyButton.Visible = true;
         }
         else
         {
             BackColor = Color.FromArgb(24, 38, 58);
             _statusLabel.ForeColor = Color.FromArgb(137, 180, 250);
-            _statusLabel.Text = $"● REMOTE DESKTOP — VIEW ONLY · {op} · {scope}";
+            _statusLabel.Text = $"● REMOTE DESKTOP - VIEW ONLY · {op} · {scope}";
             _viewOnlyButton.Visible = false;
         }
 

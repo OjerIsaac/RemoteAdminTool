@@ -47,9 +47,9 @@ Relay Server (ASP.NET Core 8 on Render - always on)
                  └── Host.exe (PC 1, PC 2, ...)
 ```
 
-- **`Viewer.exe`** — Universal WPF dashboard shared by the Super Admin and all Sub-Admins (role & visibility determined by the login token).
-- **`Host.exe`** — 100% standalone single-file Windows agent (~42 MB, no `.NET` install required). Each Sub-Admin's build has their per-tenant `HostToken` and SHA-256 `LicenseKeyHash` compiled directly inside — **zero `.key`, `.token`, or `.json` sidecar files needed**.
-- **`RelayServer`** — Central ASP.NET Core 8 WebSocket hub handling authentication, rate limiting, tenant isolation, PostgreSQL persistence, and silent auto-update manifests.
+- **`Viewer.exe`** - Universal WPF dashboard shared by the Super Admin and all Sub-Admins (role & visibility determined by the login token).
+- **`Host.exe`** - 100% standalone single-file Windows agent (~42 MB, no `.NET` install required). Each Sub-Admin's build has their per-tenant `HostToken` and SHA-256 `LicenseKeyHash` compiled directly inside - **zero `.key`, `.token`, or `.json` sidecar files needed**.
+- **`RelayServer`** - Central ASP.NET Core 8 WebSocket hub handling authentication, rate limiting, tenant isolation, PostgreSQL persistence, and silent auto-update manifests.
 
 ---
 
@@ -65,7 +65,7 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 | | **Low-Memory VM Tuning** | .NET 8 DATAS GC, pre-allocated capture buffers, and `EmptyWorkingSet` trimming optimized for 2 GB cloud VMs |
 | **Remote Control** | **Live Desktop (`Screen` Tab)** | Real-time 15 FPS adaptive JPEG DXGI GPU capture (with GDI fallback) and multi-monitor selector |
 | | **Remote Desktop (`Remote Desktop` Tab)** | Explicit-consent dual-mode VNC (`VIEW_ONLY` vs `VIEW_AND_CONTROL`) with DXGI GPU dirty-region updates, Full Screen or **Single-Window Share** choice, escalation re-prompting, and a persistent top Host banner (`Switch to View Only` & `Stop Remote Desktop`) |
-| | **Consented TCP Tunnels (`Tunnels` Tab)** | Loopback-only (`127.0.0.1`) TCP port forwarding over the Relay with explicit local Host consent — browse Host LAN web apps/routers in your own browser (`Open Browser`) or launch **Multi-Session RDP / VM** (`Launch RDP`) without disturbing the Host user |
+| | **Consented TCP Tunnels (`Tunnels` Tab)** | Loopback-only (`127.0.0.1`) TCP port forwarding over the Relay with explicit local Host consent - browse Host LAN web apps/routers in your own browser (`Open Browser`) or launch **Multi-Session RDP / VM** (`Launch RDP`) without disturbing the Host user |
 | | **Camera (`Camera` Tab)** | DirectShow live camera preview (with automatic `RGB24` fallback across Windows laptops/webcams) and instant `Save Snapshot` (`.jpg`); enforces explicit local Host approval, shows an active tray indicator, and cleanly re-asks permission after `Stop` |
 | | **Watch-Only & `Control Input`** | Opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` to send mouse clicks, wheel, and keystrokes |
 | | **Smart Bandwidth Saver** | Automatically pauses screen streaming on non-Screen tabs (`Terminal` / `Files` / `Device` / `Monitor`) |
@@ -114,7 +114,7 @@ RemoteAdminTool/
 | Admin Viewer | WPF .NET 8 (Windows x64) |
 | Host Agent | .NET 8 Windows (WinForms tray + Windows Service support) |
 | Screen Capture | Windows DXGI Desktop Duplication API (`SharpDX`) + GDI fallback |
-| Hardware Fingerprint | WMI (`System.Management`) — CPU + Motherboard + MAC |
+| Hardware Fingerprint | WMI (`System.Management`) - CPU + Motherboard + MAC |
 | Database & Hosting | PostgreSQL + Render |
 | Release Protection | Compile-time XOR byte obfuscation + `Obfuscar` (Release builds) |
 
@@ -137,14 +137,14 @@ RemoteAdminTool/
    ```powershell
    .\DevBuildViewer.bat
    ```
-   Output: `dist\<today-date>\viewer\Viewer.exe` — log in as Super Admin (`Auth__SuperAdminToken`, leave License Key blank).
+   Output: `dist\<today-date>\viewer\Viewer.exe` - log in as Super Admin (`Auth__SuperAdminToken`, leave License Key blank).
 4. Test `Host.exe` locally:
    ```powershell
    .\DevBuildHost.bat
    ```
    Run `dist\<today-date>\host_dev\Host.exe`. Your machine will appear under **Nodes** in `Viewer.exe`. To stop it cleanly, run `.\KillHost.bat` (or click **`🛑 Stop Host`** in Viewer).
 
-> For distributing to Sub-Admins/clients, double-click **`BuildHostForSubAdmin.bat`** — it outputs a ready-to-send folder with `Host.exe`, `Viewer.exe`, and a customized `README_FOR_SUBADMIN.txt`.
+> For distributing to Sub-Admins/clients, double-click **`BuildHostForSubAdmin.bat`** - it outputs a ready-to-send folder with `Host.exe`, `Viewer.exe`, and a customized `README_FOR_SUBADMIN.txt`.
 
 ---
 

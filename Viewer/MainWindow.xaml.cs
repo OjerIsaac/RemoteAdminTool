@@ -934,7 +934,7 @@ public partial class MainWindow : Window
         _lastCameraSnapshot = null;
         CameraPreviewImage.Source = null;
         CameraPreviewPlaceholder.Visibility = Visibility.Visible;
-        CameraStatusText.Text = "Idle — local approval required on host";
+        CameraStatusText.Text = "Idle - local approval required on host";
         CameraFpsText.Text = "";
             _remoteWidth  = msg.ScreenWidth;
             _remoteHeight = msg.ScreenHeight;
@@ -1038,7 +1038,7 @@ public partial class MainWindow : Window
                             CameraFormatSelector.Items.Add(new CameraFormatOption(format));
                         if (CameraFormatSelector.Items.Count > 0) CameraFormatSelector.SelectedIndex = 0;
                     }
-                    CameraStatusText.Text = $"{CameraDeviceSelector.Items.Count} camera(s) found — host approval required";
+                    CameraStatusText.Text = $"{CameraDeviceSelector.Items.Count} camera(s) found - host approval required";
                 }
                 else
                 {
@@ -1154,7 +1154,7 @@ public partial class MainWindow : Window
         Dispatcher.Invoke(() =>
         {
             CameraStatusText.Text = status.Streaming
-                ? "LIVE — authorized by local user on Host"
+                ? "LIVE - authorized by local user on Host"
                 : (status.Error ?? "Camera stopped.");
             if (!status.Streaming)
             {
@@ -1204,7 +1204,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            RdStateText.Text = "Escalation requested — waiting for local Host user to approve VIEW_AND_CONTROL…";
+            RdStateText.Text = "Escalation requested - waiting for local Host user to approve VIEW_AND_CONTROL…";
         }
 
         await _client.RequestRemoteDesktopAsync(_rdSessionId!, mode, isEscalation, monIdx);
@@ -1244,8 +1244,8 @@ public partial class MainWindow : Window
                 : RemoteDesktopSessionState.ActiveViewOnly;
 
             var msg = approval.GrantedMode == RemoteDesktopAccessMode.ViewAndControl
-                ? $"Approved for VIEW & CONTROL ({approval.DesktopWidth}×{approval.DesktopHeight}) — click viewport to focus keyboard"
-                : $"Approved for VIEW ONLY ({approval.DesktopWidth}×{approval.DesktopHeight}) — mouse & keyboard blocked by Host";
+                ? $"Approved for VIEW & CONTROL ({approval.DesktopWidth}×{approval.DesktopHeight}) - click viewport to focus keyboard"
+                : $"Approved for VIEW ONLY ({approval.DesktopWidth}×{approval.DesktopHeight}) - mouse & keyboard blocked by Host";
 
             UpdateRemoteDesktopModeUi(state, approval.GrantedMode, msg);
         });
@@ -1433,7 +1433,7 @@ public partial class MainWindow : Window
                     RemoteDesktopSessionState.Denied          => "⛔ DENIED BY HOST",
                     RemoteDesktopSessionState.Revoked         => "🛑 REVOKED BY HOST",
                     RemoteDesktopSessionState.Disconnected    => "DISCONNECTED",
-                    _                                         => "IDLE — NO ACCESS"
+                    _                                         => "IDLE - NO ACCESS"
                 };
                 RdRequestViewOnlyBtn.IsEnabled = state != RemoteDesktopSessionState.PendingApproval;
                 RdRequestControlBtn.Content = "Request View & Control";
@@ -1625,7 +1625,7 @@ public partial class MainWindow : Window
         };
         ActiveTunnels.Insert(0, vm);
         UpdateTunnelsPlaceholder();
-        TunnelStatusText.Text = $"Requested tunnel to {targetHost}:{targetPort} — awaiting approval on Host…";
+        TunnelStatusText.Text = $"Requested tunnel to {targetHost}:{targetPort} - awaiting approval on Host…";
 
         await _client.RequestTunnelAsync(tunnelId, targetHost, targetPort, localPort, label);
     }
@@ -1646,7 +1646,7 @@ public partial class MainWindow : Window
                 _tunnelService.StartLocalListener(tid, app.LocalPort, out bindErr))
             {
                 vm.IsActive = true;
-                vm.StatusLabel = $"● ACTIVE — Ready at 127.0.0.1:{app.LocalPort}";
+                vm.StatusLabel = $"● ACTIVE - Ready at 127.0.0.1:{app.LocalPort}";
                 vm.StatusColor = "#a6e3a1";
                 TunnelStatusText.Text = $"Tunnel approved! Listening on 127.0.0.1:{app.LocalPort} → {app.TargetHost}:{app.TargetPort}";
             }
@@ -1730,7 +1730,7 @@ public partial class MainWindow : Window
                 var sizeText = totalBytes >= 1024 * 1024
                     ? $"{totalBytes / (1024.0 * 1024.0):F2} MB"
                     : $"{totalBytes / 1024.0:F1} KB";
-                vm.StatusLabel = $"● ACTIVE — 127.0.0.1:{vm.LocalPort} · {activeConns} active conn(s) · {sizeText}";
+                vm.StatusLabel = $"● ACTIVE - 127.0.0.1:{vm.LocalPort} · {activeConns} active conn(s) · {sizeText}";
                 vm.StatusColor = "#a6e3a1";
             }
         }));
@@ -1914,7 +1914,7 @@ public partial class MainWindow : Window
                 WebWsUrlBox.Text = app.CurrentUrl;
 
             SetWebWorkspaceControls(pending: false, active: true, inputEnabled: true,
-                statusText: $"Approved! Side-by-side Web Workspace is live ({_webWsViewportWidth}×{_webWsViewportHeight}) — click viewport to interact independently.");
+                statusText: $"Approved! Side-by-side Web Workspace is live ({_webWsViewportWidth}×{_webWsViewportHeight}) - click viewport to interact independently.");
         });
     }
 
@@ -1966,8 +1966,8 @@ public partial class MainWindow : Window
                 active: status.IsActive,
                 inputEnabled: status.InputEnabled,
                 statusText: status.Message ?? (status.InputEnabled
-                    ? $"Live — {status.CurrentUrl} (independent input active)"
-                    : $"Input paused by Host user (View Only) — {status.CurrentUrl}"));
+                    ? $"Live - {status.CurrentUrl} (independent input active)"
+                    : $"Input paused by Host user (View Only) - {status.CurrentUrl}"));
         });
     }
 

@@ -18,7 +18,7 @@ namespace RemoteAdminTool.Host.WebWorkspace;
 ///
 /// Key guarantees:
 /// - 100% independent input: uses CDP Input.dispatchMouseEvent / Input.dispatchKeyEvent
-///   (never calls Win32 SendInput — the Host user's mouse cursor &amp; keyboard focus are untouched).
+///   (never calls Win32 SendInput - the Host user's mouse cursor &amp; keyboard focus are untouched).
 /// - Visible side-by-side: launches in a normal visible app window on the right half of the screen
 ///   so the local Host user sees everything live and can close the window (X) anytime to end access.
 /// - Isolated profile: uses a dedicated profile folder under %LocalAppData%\RemoteAdminTool\WebWorkspaceProfile

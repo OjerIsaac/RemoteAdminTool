@@ -187,7 +187,7 @@ public static class ConsentDialog
                 $"Operator: {operatorDisplayName} ({operatorId})\n" +
                 $"Initial URL: {initialUrl}\n\n" +
                 "• The browser opens visibly on the right side of your screen using a clean isolated profile (your personal Chrome/Edge stays untouched).\n" +
-                "• The administrator interacts only inside that window — your mouse and keyboard remain completely free.\n" +
+                "• The administrator interacts only inside that window - your mouse and keyboard remain completely free.\n" +
                 "• You can pause input or close the window (X) at any time to immediately revoke access.\n\n" +
                 "Allow this side-by-side Web Workspace?",
                 "Remote Admin - Web Workspace Permission Required",
@@ -212,8 +212,8 @@ public static class ConsentDialog
         using var dialog = new Form
         {
             Text = isEscalation
-                ? "Remote Desktop — Control Permission Escalation"
-                : "Remote Desktop — Permission Required",
+                ? "Remote Desktop - Control Permission Escalation"
+                : "Remote Desktop - Permission Required",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterScreen,
             TopMost = true,

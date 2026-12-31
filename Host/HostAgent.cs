@@ -37,7 +37,7 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.Camera.CameraService _camera = new();
     private int _cameraFrameSendPending;
 
-    // Consent-Based Remote Desktop (VNC) — isolated from legacy Screen/Terminal/Files/Camera tabs
+    // Consent-Based Remote Desktop (VNC) - isolated from legacy Screen/Terminal/Files/Camera tabs
     private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopAuthorizationManager _remoteDesktopAuth;
     private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopService _remoteDesktopService;
     private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController _remoteDesktopInput;
@@ -47,7 +47,7 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.Tunnels.HostTunnelService _tunnels = new();
     private readonly SemaphoreSlim _tunnelRequestGate = new(1, 1);
 
-    // Consented Side-by-Side Web Workspace (visible browser driven via loopback CDP — zero SendInput)
+    // Consented Side-by-Side Web Workspace (visible browser driven via loopback CDP - zero SendInput)
     private readonly RemoteAdminTool.Host.WebWorkspace.HostWebWorkspaceService _webWorkspace = new();
     private readonly SemaphoreSlim _webWorkspaceRequestGate = new(1, 1);
 
@@ -824,7 +824,7 @@ public sealed class HostAgent
                     }
                     else
                     {
-                        // Viewer is UPLOADING a file TO Host — register push receiver (no competing ReadFrameAsync!)
+                        // Viewer is UPLOADING a file TO Host - register push receiver (no competing ReadFrameAsync!)
                         try
                         {
                             var saveDir = string.IsNullOrWhiteSpace(ftReq.DestinationPath) || ftReq.DestinationPath == "\\"
