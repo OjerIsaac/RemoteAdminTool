@@ -16,5 +16,8 @@
     <SkipType name="RemoteAdminTool.Host.HostConstants" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <!-- Preserve DirectShow COM interop interfaces and callback vtables -->
     <SkipNamespace name="RemoteAdminTool.Host.Camera" />
+    <!-- Preserve Windows Shell ITaskbarList COM interop vtable -->
+    <SkipType name="RemoteAdminTool.Host.WebWorkspace.ITaskbarList" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <SkipType name="RemoteAdminTool.Host.WebWorkspace.TaskbarHelper" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
   </Module>
 </Obfuscator>

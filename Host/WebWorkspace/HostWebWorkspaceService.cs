@@ -232,10 +232,11 @@ public sealed class HostWebWorkspaceService : IDisposable
                 }
             };
 
-            // Start CDP receive loop, frame sender loop, and 4-hour consent expiry watcher
+            // Start CDP receive loop, frame sender loop, taskbar icon cleanup, and 4-hour consent expiry watcher
             _ = Task.Run(() => CdpReceiveLoopAsync(workspaceId, ws, sessionCts.Token));
             _ = Task.Run(() => FrameSenderLoopAsync(frameChannel.Reader, sendFrameAsync, sessionCts.Token));
             _ = Task.Run(() => MonitorSessionExpiryAsync(workspaceId, sessionCts.Token));
+            _ = Task.Run(() => SuppressTaskbarButtonAsync(workspaceId, proc.Id, sessionCts.Token));
 
             // Enable Page domain + harden downloads/popups before approval returns
             await SendCdpCommandAsync("Page.enable", null, sessionCts.Token);
@@ -800,6 +801,9 @@ public sealed class HostWebWorkspaceService : IDisposable
                         Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
                         RaiseStateChanged();
                         _ = SendCurrentStatusAsync(null);
+                        var proc = _browserProcess;
+                        if (proc is not null && !proc.HasExited)
+                            _ = Task.Run(() => TaskbarHelper.RemoveProcessWindowsFromTaskbar(proc.Id));
                     }
                 }
             }
@@ -897,6 +901,22 @@ public sealed class HostWebWorkspaceService : IDisposable
     private void RaiseStateChanged()
     {
         StateChanged?.Invoke(this, (_isActive, _activeOperatorDisplayName, _currentUrl, _inputEnabled));
+    }
+
+    private async Task SuppressTaskbarButtonAsync(Guid workspaceId, int processId, CancellationToken ct)
+    {
+        try
+        {
+            // Poll briefly while Edge/Chrome finishes creating its top-level window, then keep taskbar clean
+            for (int attempt = 0; attempt < 15 && !ct.IsCancellationRequested && _isActive && _activeWorkspaceId == workspaceId; attempt++)
+            {
+                bool removed = TaskbarHelper.RemoveProcessWindowsFromTaskbar(processId);
+                await Task.Delay(removed ? 500 : 200, ct);
+                if (removed && attempt >= 2)
+                    break;
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     private async Task MonitorSessionExpiryAsync(Guid workspaceId, CancellationToken ct)
