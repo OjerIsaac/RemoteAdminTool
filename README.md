@@ -47,8 +47,8 @@ Relay Server (ASP.NET Core 8 on Render - always on)
                  └── Host.exe (PC 1, PC 2, ...)
 ```
 
-- **`Viewer.exe`** - Universal WPF dashboard shared by the Super Admin and all Sub-Admins (role & visibility determined by the login token).
-- **`Host.exe`** - 100% standalone single-file Windows agent (~42 MB, no `.NET` install required). Each Sub-Admin's build has their per-tenant `HostToken` and SHA-256 `LicenseKeyHash` compiled directly inside - **zero `.key`, `.token`, or `.json` sidecar files needed**.
+- **`Viewer.exe`** - Universal WPF dashboard (~47-49 MB single-file EXE) shared by the Super Admin and all Sub-Admins (role & visibility determined by the login token).
+- **`Host.exe`** - 100% standalone single-file Windows agent (~39-40 MB, no `.NET` install required). Each Sub-Admin's build has their per-tenant `HostToken` and SHA-256 `LicenseKeyHash` compiled directly inside - **zero `.key`, `.token`, or `.json` sidecar files needed**.
 - **`RelayServer`** - Central ASP.NET Core 8 WebSocket hub handling authentication, rate limiting, tenant isolation, PostgreSQL persistence, and silent auto-update manifests.
 
 ---
@@ -57,15 +57,16 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 
 | Category | Feature | Details |
 |----------|---------|---------|
-| **Deployment** | **100% Standalone Single-File Host** | Pre-compiled tenant credentials inside `Host.exe` (~42 MB, no `.NET` install, zero sidecar files) |
-| | **Program Files Auto-Install** | Running from `Downloads`/`Desktop` installs to `C:\Program Files\RemoteAdminHost\Host.exe` and unlocks the downloaded file immediately |
-| | **Watchdog Auto-Restart** | Windows Task Scheduler XML (battery-safe) + background monitor restarts `Host.exe` within ~5 seconds if closed or on reboot |
+| **Deployment** | **100% Standalone Single-File Host** | Pre-compiled tenant credentials inside `Host.exe` (~39-40 MB, no `.NET` install, zero sidecar files) |
+| | **Program Files Auto-Install & Auto-Replace** | Running from `Downloads`/`Desktop` installs to `C:\Program Files\RemoteAdminHost\Host.exe`, unlocks the downloaded file immediately, and cleanly replaces any older running `Host.exe` (even renamed EXEs) without needing `KillHost.bat` first |
+| | **Watchdog & Reboot Auto-Start** | Hardened Task Scheduler 1.2 XML (user SID bound, battery-safe, 5s logon delay + CLI fallback) restarts `Host.exe` automatically on reboot or within ~5 seconds if closed (`--watchdog` checks never interrupt active sessions) |
 | | **Permanent Stop Commands** | `🛑 Stop Host` button in Viewer toolbar, `stop-host` in Terminal, or `Host.exe --stop` cleanly removes the watchdog and stops the agent |
 | | **Zero File Logs on Disk** | No `logs/` folder or temporary log clutter created on client systems |
 | | **Low-Memory VM Tuning** | .NET 8 DATAS GC, pre-allocated capture buffers, and `EmptyWorkingSet` trimming optimized for 2 GB cloud VMs |
 | **Remote Control** | **Live Desktop (`Screen` Tab)** | Real-time 15 FPS adaptive JPEG DXGI GPU capture (with GDI fallback) and multi-monitor selector |
 | | **Remote Desktop (`Remote Desktop` Tab)** | Explicit-consent dual-mode VNC (`VIEW_ONLY` vs `VIEW_AND_CONTROL`) with DXGI GPU dirty-region updates, Full Screen or **Single-Window Share** choice, escalation re-prompting, and a persistent top Host banner (`Switch to View Only` & `Stop Remote Desktop`) |
 | | **Consented TCP Tunnels (`Tunnels` Tab)** | Loopback-only (`127.0.0.1`) TCP port forwarding over the Relay with explicit local Host consent - browse Host LAN web apps/routers in your own browser (`Open Browser`) or launch **Multi-Session RDP / VM** (`Launch RDP`) without disturbing the Host user |
+| | **Side-by-Side Web Workspace (`Web Workspace` Tab)** | Opens a visible, explicitly consented browser window (Edge/Chrome via loopback `127.0.0.1` CDP - 0 KB added to `Host.exe`) on the right half of the Host screen with **100% independent mouse, wheel, and keyboard input** (zero cursor/focus stealing), live Viewer visualizer with hover cursor dot, persistent isolated workspace profile (`WebWorkspaceProfile`), visible Host control bar (`Pause Input` & `Stop & Close`), 4-hour expiry, and download/popup/permission hardening |
 | | **Camera (`Camera` Tab)** | DirectShow live camera preview (with automatic `RGB24` fallback across Windows laptops/webcams) and instant `Save Snapshot` (`.jpg`); enforces explicit local Host approval, shows an active tray indicator, and cleanly re-asks permission after `Stop` |
 | | **Watch-Only & `Control Input`** | Opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` to send mouse clicks, wheel, and keystrokes |
 | | **Smart Bandwidth Saver** | Automatically pauses screen streaming on non-Screen tabs (`Terminal` / `Files` / `Device` / `Monitor`) |
@@ -182,7 +183,7 @@ After every publish, `build.ps1` prints the **SHA-256 hash** of the output EXE f
 | **Super Admin Token** | `.env` (gitignored) + Render Env only | Never compiled into any EXE; verified with constant-time `FixedTimeEquals` |
 | **Auto-Update Binaries** | GitHub Releases + Render Env | SHA-256 verified before applying; self-hash loop guard prevents restart loops |
 | **Rate Limiting & DoS Guard** | `RelayServer` & `Shared` | 15 connections/IP/min on both `/relay` and `/api/version`; 5 auth failures trigger a 10-minute IP ban; strict 32 MB `MaxFrameBytes` ceiling blocks memory-exhaustion frames |
-| **Consented Access Boundaries** | Host desktop + tray + `RelayServer` | Remote Desktop (`VIEW_ONLY` / `VIEW_AND_CONTROL`), TCP Tunnels, and Camera each enforce explicit local interactive approval (never bypassed by silent/unattended/Windows Service modes), Relay-stamped operator identity, and instant local revocation |
+| **Consented Access Boundaries** | Host desktop + tray + `RelayServer` | Remote Desktop (`VIEW_ONLY` / `VIEW_AND_CONTROL`), TCP Tunnels, Side-by-Side Web Workspace (loopback-only CDP, isolated profile, download/permission/popup hardening, 4-hour expiry), and Camera each enforce explicit local interactive approval (never bypassed by silent/unattended/Windows Service modes), Relay-stamped operator identity, and instant local revocation |
 
 ---
 

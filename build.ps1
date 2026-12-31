@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # build.ps1 - RemoteAdminTool Master Build Script
 # ============================================================
 # Usage:
@@ -305,9 +305,9 @@ HOW TO DEPLOY HOST.EXE:
 - Host.exe is a 100% standalone, single-file executable.
 - Your tenant credentials are compiled directly inside Host.exe (no .key, .token, or .json files needed!).
 - You can rename Host.exe to anything you prefer (e.g., SupportAgent.exe, ClientHost.exe) and deploy it to as many Windows PCs or VMs as your seat limit allows.
-- Automatic Installation: When double-clicked from Downloads or Desktop, Host.exe automatically installs itself into "C:\Program Files\RemoteAdminHost\Host.exe" and starts.
+- Automatic Installation & Upgrade: When double-clicked from Downloads or Desktop, Host.exe cleanly replaces any older running Host (even renamed EXEs), installs itself into "C:\Program Files\RemoteAdminHost\Host.exe", and starts immediately.
 - Safe Download Cleanup: You can safely delete the downloaded Host.exe file from your Downloads folder immediately after running it - the installed host in Program Files continues running independently!
-- Auto-Start on Reboot: Registers in Windows Task Scheduler and Registry to auto-start silently on PC reboot.
+- Auto-Start on Reboot: Registers a SID-bound Windows Task Scheduler job (5s logon delay + CLI fallback) and Registry entry to auto-start automatically on every PC reboot.
 
 KEY FEATURES AVAILABLE IN YOUR VIEWER:
 --------------------------------------------------------------------------------
@@ -360,7 +360,20 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
      start a separate Windows Remote Desktop session without disturbing the Host user.
    - Local Host users can stop all active tunnels anytime from the system tray.
 
-9. MANAGED NODES SEARCH & PAGINATION
+9. WEB WORKSPACE (Consented Side-by-Side Co-Browsing)
+   - Enter a URL and click "Launch Workspace" to request a visible side-by-side browser
+     window on the right half of the Host screen (requires explicit local approval on Host).
+   - 100% Independent Input: Your clicks, scrolling, and typing inside the Web Workspace tab
+     never move the Host user's mouse cursor or steal keyboard focus from their other apps.
+   - Live Viewer Visualizer: View and control the browser directly inside the Web Workspace
+     tab (Back, Forward, Reload, URL bar, Clear Data, Stop Workspace, hover pointer dot).
+   - Isolated Persistent Profile: Uses its own clean profile (never touches the Host user's
+     personal Chrome/Edge cookies or passwords) while saving workspace logins across sessions.
+   - Full Host Control: A visible control strip on the Host lets the local user click
+     "Pause Input" or "Stop & Close" (or close the browser window X) anytime, and sessions
+     auto-expire after 4 hours.
+
+10. MANAGED NODES SEARCH & PAGINATION
    - Use the search box at the top of the Managed Nodes sidebar to filter machines by name,
      ID, or OS version.
    - Use the pagination bar at the bottom (10 / 25 / 50 / All per page, Prev / Next) to browse

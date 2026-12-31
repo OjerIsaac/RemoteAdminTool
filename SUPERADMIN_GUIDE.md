@@ -18,12 +18,11 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
 - **Just Two Standalone EXEs (`Host.exe` & `Viewer.exe`)**:
   - **`Host.exe`** is a 100% self-contained single-file executable (~60% compressed, no `.NET` install required on the target PC, and **zero** extra `.key`, `.token`, or `.json` files needed).
   - Sub-Admins can rename `Host.exe` to anything (e.g. `zoom.exe`, `support.exe`), upload that single `.exe` to a website, or copy it via USB.
-  - **Automatic `C:\Program Files` Installation**: When run from `Downloads` or `Desktop`, `Host.exe` automatically installs itself into `C:\Program Files\RemoteAdminHost\Host.exe` and launches the installed service. The downloaded file in `Downloads` can be safely deleted immediately!
+  - **Automatic `C:\Program Files` Installation & Auto-Replace**: When run from `Downloads` or `Desktop`, `Host.exe` cleanly stops and replaces any already-running older `Host.exe` (even renamed EXEs), installs itself into `C:\Program Files\RemoteAdminHost\Host.exe`, and launches the updated agent automatically - no manual kill step required! The downloaded file in `Downloads` can be safely deleted immediately.
   - **Default Administrator Elevation (`requireAdministrator`)**: Launches with full Administrator privileges out of the box so all terminal commands, scripts, and system services have unrestricted elevated access.
   - **Zero Disk Logging**: Never creates a `logs/` directory or junk files on disk, ensuring 100% clean operations.
   - **Low-Memory Optimization for 2 GB VMs**: Built with .NET 8 DATAS low-memory GC, buffer reuse (eliminating 83 MB/s memory churn), and working-set trimming (`EmptyWorkingSet`) when idle or switching tabs.
-  - **Watchdog Auto-Restart Persistence**: Automatically registers a Windows Scheduled Task (`RemoteAdminHost`) that works on both AC and laptop battery power (`DisallowStartIfOnBatteries=false`). If `Host.exe` is closed in Task Manager or crashes, it automatically recovers and restarts within **~5 seconds** with full Administrator rights.
-  - **Automatic Persistence on Reboot**: Starts automatically on Windows boot/logon.
+  - **Watchdog & Reboot Auto-Start Persistence**: Automatically registers a SID-bound Windows Task Scheduler 1.2 task (`RemoteAdminHost`, with 5-second logon delay, CLI fallback, and battery-safe `<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>`). If `Host.exe` is closed in Task Manager, crashes, or the PC reboots, it automatically recovers and reconnects with full Administrator rights (while `--watchdog` checks never interrupt an active session).
   - **Permanent Stop Command**: Both Super Admin and Sub-Admins can decommission or permanently stop a host in 1 click using the **`🛑 Stop Host`** button or the `stop-host` terminal command, cleanly removing the watchdog task.
 
 ### 3. Persistent Managed Nodes List, Super Admin Controls & Pagination
@@ -70,6 +69,11 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
   - **Web / Intranet Browsing (`🌐 Open Browser`)**: Open local web apps, routers (`192.168.1.1:80`), or internal admin portals right in **your own browser** without touching the Host user's screen, mouse, or keyboard.
   - **Multi-Session RDP / VM (`🖥️ Launch RDP`)**: Forward port `3389` to a Windows Server Multi-Session Host or Hyper-V VM on the Host's network and launch Windows Remote Desktop (`mstsc.exe`) in 1 click for an independent desktop session.
   - **Strict Loopback & Local Revocation**: Listeners bind only to `127.0.0.1` on the Viewer PC, show live active connections/KB counters or target errors, and can be cut anytime via **`Stop Active Tunnels`** in the Host system tray.
+- **Consented Side-by-Side Web Workspace (`Web Workspace` Tab - Independent Co-Browsing)**:
+  - Launches a **visible, resizable browser window** (powered by Windows' pre-installed Microsoft Edge or Chrome over loopback `127.0.0.1` DevTools Protocol - zero extra size added to `Host.exe`) on the right half of the Host screen after explicit local approval.
+  - **100% Independent Input (Zero Cursor/Focus Stealing)**: All Viewer clicks, scrolling, navigation, and typing go straight into the browser engine (`Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` / `Input.insertText`) instead of Windows `SendInput` - the local Host user keeps moving their mouse and typing normally in other apps while watching live side-by-side.
+  - **Live Viewer Visualizer**: Displays the interactive browser stream directly inside the **`Web Workspace`** tab (with live hover cursor dot, address bar, `Back`/`Forward`/`Reload`, `Clear Data`, `Stop Workspace`, and resolution/FPS readout via hybrid Screencast + `Page.captureScreenshot` fallback).
+  - **Isolated Persistent Profile & Hardening**: Uses its own dedicated folder (`%LocalAppData%\RemoteAdminTool\WebWorkspaceProfile`) so it never touches the Host user's personal Chrome/Edge cookies or passwords, while retaining workspace-specific logins across sessions until **`Clear Data`** is clicked. Includes a visible top-right Host control strip (**`Pause Input`** / **`Stop & Close`**), tray kill-switch (**`Stop Active Web Workspace`**), 4-hour consent auto-expiry, download blocking, permission prompt denial, and same-window popup containment.
 
 ### 5. Enterprise Security & Silent Auto-Updates
 - **Compile-Time Byte Obfuscation**: Every build encrypts `RelayUrl`, `LicenseKeyHash`, and `HostToken` with a random 32-byte XOR key so no plaintext URLs or tokens appear in `strings` or decompilers.
@@ -151,6 +155,7 @@ Click the red **Logout** button in the top-left bar at any time to disconnect cl
 | **Camera** | Consented live webcam preview (`Start Stream`, `Stop`, instant `Save Snapshot` to `.jpg`). Requires explicit local user approval on the Host each time a stream starts, with an active tray indicator and local stop button on the Host. |
 | **Remote Desktop** | Dual-mode consented VNC (`VIEW ONLY` / `VIEW & CONTROL`, upgrade escalation, Full Screen or Single-Window share). Displays a visible top Host banner with **`Switch to View Only`** and **`Stop Remote Desktop`**. |
 | **Tunnels** | Consented TCP port forwarding (`127.0.0.1` loopback-only) with 1-click **`Open Browser`** (for LAN/local web portals) and **`Launch RDP`** (for Windows Server Multi-Session / VM desktops) without disturbing the logged-in Host user. |
+| **Web Workspace** | Consented visible side-by-side browser window (Edge/Chrome via loopback CDP) with **100% independent mouse/keyboard input** (zero cursor/focus stealing from the Host user), live Viewer visualizer, isolated persistent profile, Host **`Pause Input`** / **`Stop & Close`** bar, and 4-hour auto-expiry. |
 
 ### Session Toolbar Controls
 
@@ -234,6 +239,7 @@ Choose either method:
    - **Device Tab:** Verify hardware specs, IP addresses, and uptime.
    - **Monitor Tab:** View live CPU, RAM, and process stats.
    - **Camera Tab:** Click **Refresh** to list cameras, **Start Stream** to test the local Host consent prompt and live preview, **Save Snapshot** to save a `.jpg`, and **Stop** to release the camera cleanly.
+   - **Web Workspace Tab:** Enter a URL (e.g. `https://www.google.com`), click **Launch Workspace**, approve on the Host prompt, and test clicking, scrolling, and typing directly inside the **`Web Workspace`** visualizer while typing locally in Notepad to confirm zero cursor/focus interference.
 
 ---
 
@@ -344,7 +350,7 @@ Tell your sub-admin exactly this:
 ### To install Host.exe on a PC
 
 1. Copy **just `Host.exe`** (one single file!) to the target PC - or host `Host.exe` (even renamed, e.g. `zoom.exe`) on a download link.
-2. Double-click **Host.exe** - it automatically installs itself into `C:\Program Files\RemoteAdminHost\Host.exe` and launches the installed service silently into the system tray with full Administrator privileges.
+2. Double-click **Host.exe** - it automatically stops and replaces any older running Host on the PC, installs itself into `C:\Program Files\RemoteAdminHost\Host.exe`, and launches the installed service silently into the system tray with full Administrator privileges.
 3. **Safe Downloads Cleanup**: You can immediately delete the downloaded `Host.exe` file from `Downloads` (or run `rmdir /s` / `del`) - the running service in `C:\Program Files` is completely independent!
 4. **Zero File Logs on Disk**: `Host.exe` writes zero log files or folders to disk, keeping client systems 100% clean.
 5. **Watchdog Auto-Restart Persistence**: On first launch, `Host.exe` automatically registers a Windows Scheduled Task (`RemoteAdminHost`) configured with `<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>`. If `Host.exe` is closed in Task Manager, killed, or crashes, Windows automatically relaunches it within **~5 seconds** as Administrator. It also starts automatically when the PC boots.
