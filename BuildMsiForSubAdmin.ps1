@@ -376,18 +376,18 @@ if (-not $SkipBootstrap) {
 Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem $distOut -Recurse -Filter "*.wixpdb" | Remove-Item -Force -ErrorAction SilentlyContinue
 
-# Copy latest Viewer.exe into Sub-Admin package (just like BuildHostForSubAdmin.bat)
+# Copy latest Viewer.exe into package (identical for both Local Dev and Sub-Admin builds)
 $copiedViewer = $false
-if (-not $DevMode) {
-    $latestViewer = Get-ChildItem (Join-Path $root "dist") -Directory -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending |
-        ForEach-Object { Join-Path $_.FullName "viewer\Viewer.exe" } |
-        Where-Object { Test-Path $_ } |
-        Select-Object -First 1
-    if ($latestViewer) {
-        Copy-Item $latestViewer (Join-Path $distOut "Viewer.exe") -Force
-        $copiedViewer = $true
-    }
+$latestViewer = Get-ChildItem (Join-Path $root "dist") -Directory -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending |
+    ForEach-Object { Join-Path $_.FullName "viewer\Viewer.exe" } |
+    Where-Object { Test-Path $_ } |
+    Select-Object -First 1
+if ($latestViewer) {
+    Copy-Item $latestViewer (Join-Path $distOut "Viewer.exe") -Force
+    $copiedViewer = $true
+} else {
+    Write-Host "  Note: No Viewer.exe found in dist\*\viewer\ yet - run DevBuildViewer.bat once to include Viewer.exe automatically." -ForegroundColor Yellow
 }
 
 $msiSizeMb   = [Math]::Round((Get-Item $msiPath).Length / 1MB, 2)
@@ -532,18 +532,32 @@ Option D (Local CLI on Host): Run "Host.exe --stop" in PowerShell on the target 
 $readmePath = Join-Path $distOut "README_FOR_SUBADMIN.txt"
 Set-Content -Path $readmePath -Encoding UTF8 -Value $subAdminReadme
 
-# Create a ready-to-send ZIP package for Sub-Admins
-$zipPath = ""
-if (-not $DevMode) {
-    $zipBase = if ($TenantName) { ($TenantName -replace "[^a-zA-Z0-9_\-]", "") } else { "SubAdmin" }
-    $zipPath = Join-Path $distOut "${zipBase}_Lightweight_Package.zip"
-    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+# Create a ready-to-send ZIP package (identical for both Local Dev and Sub-Admin builds)
+# Uses FileShare.ReadWrite so Windows Defender's brief post-copy scan of Viewer.exe never blocks zipping
+$zipBase = if ($DevMode) { "LocalDev" } elseif ($TenantName) { ($TenantName -replace "[^a-zA-Z0-9_\-]", "") } else { "SubAdmin" }
+$zipPath = Join-Path $distOut "${zipBase}_Lightweight_Package.zip"
+if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
-    $zipItems = @($readmePath)
-    if (Test-Path $setupPath) { $zipItems += $setupPath }
-    if ($copiedViewer) { $zipItems += (Join-Path $distOut "Viewer.exe") }
-    Compress-Archive -Path $zipItems -DestinationPath $zipPath -Force
-}
+$zipItems = @($readmePath)
+if (Test-Path $setupPath) { $zipItems += $setupPath }
+if ($copiedViewer) { $zipItems += (Join-Path $distOut "Viewer.exe") }
+
+Add-Type -AssemblyName System.IO.Compression
+$zipStream = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+try {
+    $archive = New-Object System.IO.Compression.ZipArchive($zipStream, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($itemPath in $zipItems) {
+            $entry = $archive.CreateEntry([System.IO.Path]::GetFileName($itemPath), [System.IO.Compression.CompressionLevel]::Optimal)
+            $entryStream = $entry.Open()
+            try {
+                $srcStream = [System.IO.File]::Open($itemPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try { $srcStream.CopyTo($entryStream) }
+                finally { $srcStream.Dispose() }
+            } finally { $entryStream.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+} finally { $zipStream.Dispose() }
 
 Write-Host ""
 Write-Host "=== Lightweight MSI Package Ready ===" -ForegroundColor Green
