@@ -574,6 +574,10 @@
                                 Click="TabTunnelsBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
                                 ToolTip="Consented TCP Port Forwarding — browse Host LAN web portals or launch Multi-Session RDP without disturbing the Host user"/>
+                        <Button x:Name="TabWebWorkspaceBtn" Content="Web Workspace"
+                                Click="TabWebWorkspaceBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
+                                ToolTip="Consented Side-by-Side Web Workspace — independent browser window on Host with zero cursor/focus interference"/>
                     </WrapPanel>
 
                     <ComboBox x:Name="MonitorSelector" Style="{StaticResource DarkComboBox}"
@@ -1476,6 +1480,104 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+
+            <!-- Consented Side-by-Side Web Workspace Panel (tab 8) -->
+            <DockPanel x:Name="WebWorkspacePanel" Grid.Row="1" Visibility="Collapsed" Background="#11111b">
+                <!-- Browser & Consent Control Bar -->
+                <Border DockPanel.Dock="Top" Background="#181825" BorderBrush="#313244"
+                        BorderThickness="0,0,0,1" Padding="10,8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Row 0: Navigation + Address Bar + Launch/Stop -->
+                        <DockPanel Grid.Row="0" LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                <Button x:Name="WebWsBackBtn" Content="◀" Click="WebWsBackBtn_Click"
+                                        IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                        Padding="8,4" Margin="0,0,4,0" FontSize="11" ToolTip="Back"/>
+                                <Button x:Name="WebWsForwardBtn" Content="▶" Click="WebWsForwardBtn_Click"
+                                        IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                        Padding="8,4" Margin="0,0,4,0" FontSize="11" ToolTip="Forward"/>
+                                <Button x:Name="WebWsReloadBtn" Content="↻" Click="WebWsReloadBtn_Click"
+                                        IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                        Padding="8,4" Margin="0,0,4,0" FontSize="12" ToolTip="Reload"/>
+                            </StackPanel>
+
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <Button x:Name="WebWsGoBtn" Content="Go" Click="WebWsGoBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Background="#89b4fa" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                        Padding="10,4" Margin="0,0,6,0" FontSize="11"/>
+                                <Button x:Name="WebWsLaunchBtn" Content="🌐 Launch Workspace" Click="WebWsLaunchBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Background="#a6e3a1" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                        Padding="12,4" Margin="0,0,6,0" FontSize="11"/>
+                                <Button x:Name="WebWsClearProfileBtn" Content="Clear Data" Click="WebWsClearProfileBtn_Click"
+                                        IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                        Padding="10,4" Margin="0,0,6,0" FontSize="11"
+                                        ToolTip="Clear cookies &amp; site data inside the isolated workspace profile"/>
+                                <Button x:Name="WebWsStopBtn" Content="Stop Workspace" Click="WebWsStopBtn_Click"
+                                        IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                        Background="#f38ba8" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                        Padding="12,4" Margin="0" FontSize="11"/>
+                            </StackPanel>
+
+                            <TextBox x:Name="WebWsUrlBox" Text="https://www.google.com"
+                                     Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"
+                                     CaretBrush="#cdd6f4" Padding="8,5" FontSize="12"
+                                     VerticalContentAlignment="Center"
+                                     KeyDown="WebWsUrlBox_KeyDown"/>
+                        </DockPanel>
+
+                        <!-- Row 1: Mode Badge + Live Status -->
+                        <DockPanel Grid.Row="1" Margin="0,6,0,0">
+                            <Border x:Name="WebWsModeBadge" DockPanel.Dock="Left"
+                                    Background="#313244" CornerRadius="4" Padding="8,2" Margin="0,0,10,0">
+                                <TextBlock x:Name="WebWsModeBadgeText" Text="IDLE"
+                                           Foreground="#a6adc8" FontSize="10" FontWeight="Bold"/>
+                            </Border>
+                            <TextBlock x:Name="WebWsFpsText" DockPanel.Dock="Right" Text=""
+                                       Foreground="#6c7086" FontSize="10" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="WebWsStatusText"
+                                       Text="Enter a URL and click 'Launch Workspace'. Opens visibly side-by-side on the Host with 100% independent mouse &amp; keyboard (never steals Host focus)."
+                                       Foreground="#a6adc8" FontSize="11" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Interactive Browser Viewport -->
+                <Border x:Name="WebWsViewportHost" Background="#0b0b12" Focusable="True"
+                        FocusVisualStyle="{x:Null}"
+                        PreviewKeyDown="WebWsViewport_PreviewKeyDown"
+                        PreviewKeyUp="WebWsViewport_PreviewKeyUp"
+                        PreviewTextInput="WebWsViewport_PreviewTextInput">
+                    <Grid>
+                        <Image x:Name="WebWsPreviewImage" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               MouseMove="WebWsPreviewImage_MouseMove"
+                               MouseDown="WebWsPreviewImage_MouseDown"
+                               MouseUp="WebWsPreviewImage_MouseUp"
+                               MouseWheel="WebWsPreviewImage_MouseWheel"/>
+
+                        <StackPanel x:Name="WebWsPlaceholderOverlay"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    MaxWidth="520">
+                            <TextBlock x:Name="WebWsPlaceholderTitle"
+                                       Text="Side-by-Side Web Workspace"
+                                       FontSize="20" FontWeight="SemiBold" Foreground="#89b4fa"
+                                       HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="WebWsPlaceholderSubtitle"
+                                       Text="Opens a visible browser window on the right side of the Host screen after explicit local approval. Your clicks and typing run independently inside that window without moving the Host user's mouse or interrupting their work."
+                                       FontSize="12" Foreground="#6c7086" TextWrapping="Wrap"
+                                       TextAlignment="Center" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </DockPanel>
 
             <!-- Placeholder (no session) -->
             <StackPanel x:Name="NoSessionPlaceholder" Grid.Row="1"

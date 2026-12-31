@@ -174,6 +174,15 @@ try
         trayContext.StopTunnelsRequested += (_, _) =>
             agent.RevokeAllTunnels("Stopped by local user on Host.");
 
+        agent.WebWorkspaceStateChanged += (_, state) =>
+        {
+            trayContext.SetWebWorkspaceState(state.IsActive, state.OperatorDisplayName, state.CurrentUrl, state.InputEnabled);
+        };
+        trayContext.StopWebWorkspaceRequested += (_, _) =>
+            agent.RevokeWebWorkspace("Stopped by local user on Host.");
+        trayContext.ToggleWebWorkspaceInputRequested += (_, _) =>
+            agent.ToggleWebWorkspaceInput();
+
         agent.ConnectionStateChanged += (_, status) =>
         {
             Log.Information("[HostAgent] {Status}", status);

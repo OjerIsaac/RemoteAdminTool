@@ -38,6 +38,16 @@ public partial class MainWindow : Window
     // Consented TCP Tunnels state
     private readonly RemoteAdminTool.Viewer.Tunnels.ViewerTunnelService _tunnelService = new();
     public ObservableCollection<TunnelItemViewModel> ActiveTunnels { get; } = new();
+
+    // Consented Side-by-Side Web Workspace state
+    private string? _webWsId;
+    private bool _webWsActive;
+    private bool _webWsInputEnabled = true;
+    private int _webWsViewportWidth = 960;
+    private int _webWsViewportHeight = 680;
+    private DateTime _webWsLastMouseMoveUtc = DateTime.MinValue;
+    private DateTime _webWsFpsWindowUtc = DateTime.UtcNow;
+    private int _webWsFramesInWindow;
     private sealed record CameraFormatOption(CameraFormatData Format)
     {
         public string Label => $"{Format.Width} × {Format.Height} @ {Format.Fps} FPS ({Format.SubType})";
@@ -172,6 +182,11 @@ public partial class MainWindow : Window
         _client.TunnelConnAckReceived += OnTunnelConnAckReceived;
         _client.TunnelConnDataReceived += OnTunnelConnDataReceived;
         _client.TunnelConnCloseReceived += OnTunnelConnCloseReceived;
+        _client.WebWorkspaceApprovalReceived += OnWebWorkspaceApprovalReceived;
+        _client.WebWorkspaceDenialReceived += OnWebWorkspaceDenialReceived;
+        _client.WebWorkspaceStopReceived += OnWebWorkspaceStopReceived;
+        _client.WebWorkspaceFrameReceived += OnWebWorkspaceFrameReceived;
+        _client.WebWorkspaceStatusReceived += OnWebWorkspaceStatusReceived;
 
         _tunnelService.ConfigureTransport(
             sendOpen: msg => _client is not null ? _client.SendTunnelConnOpenAsync(msg) : Task.CompletedTask,
@@ -1776,6 +1791,499 @@ public partial class MainWindow : Window
             NoTunnelsPlaceholder.Visibility = ActiveTunnels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    // ---- Consented Side-by-Side Web Workspace (Independent Browser Input via CDP) ----
+
+    private async void WebWsLaunchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+
+        var rawUrl = WebWsUrlBox.Text?.Trim();
+        var (ok, safeUrl, err) = WebWorkspaceProtocol.TryNormalizeSafeUrl(rawUrl);
+        if (!ok)
+        {
+            WebWsStatusText.Text = err ?? "Only http:// and https:// URLs are allowed.";
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_webWsId) && _webWsActive)
+            await _client.StopWebWorkspaceAsync(_webWsId, "Restarting Web Workspace.");
+
+        _webWsId = Guid.NewGuid().ToString("D");
+        _webWsActive = false;
+        _webWsInputEnabled = true;
+        WebWsUrlBox.Text = safeUrl;
+        WebWsPreviewImage.Source = null;
+        WebWsPlaceholderOverlay.Visibility = Visibility.Visible;
+        WebWsPlaceholderTitle.Text = "Waiting for Local Approval on Host…";
+        WebWsPlaceholderSubtitle.Text = $"Requested side-by-side workspace at {safeUrl}. The local Host user must click Yes to open the visible browser window.";
+        SetWebWorkspaceControls(pending: true, active: false, inputEnabled: true,
+            statusText: $"Waiting for local Host user to approve Web Workspace ({safeUrl})…");
+
+        await _client.RequestWebWorkspaceAsync(_webWsId, safeUrl);
+    }
+
+    private async void WebWsStopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is not null && !string.IsNullOrWhiteSpace(_webWsId))
+            await _client.StopWebWorkspaceAsync(_webWsId, "Stopped by Viewer.");
+
+        ResetWebWorkspaceUI("Web Workspace stopped by Viewer.", sendStopToHost: false);
+    }
+
+    private async void WebWsGoBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await NavigateOrLaunchWebWorkspaceAsync();
+    }
+
+    private async void WebWsUrlBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            await NavigateOrLaunchWebWorkspaceAsync();
+        }
+    }
+
+    private async Task NavigateOrLaunchWebWorkspaceAsync()
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+
+        if (!_webWsActive || string.IsNullOrWhiteSpace(_webWsId))
+        {
+            WebWsLaunchBtn_Click(this, new RoutedEventArgs());
+            return;
+        }
+
+        var (ok, safeUrl, err) = WebWorkspaceProtocol.TryNormalizeSafeUrl(WebWsUrlBox.Text);
+        if (!ok)
+        {
+            WebWsStatusText.Text = err ?? "Invalid URL.";
+            return;
+        }
+
+        WebWsUrlBox.Text = safeUrl;
+        await _client.SendWebWorkspaceCommandAsync(new WebWorkspaceCommandMessage(
+            WebWorkspaceProtocol.ProtocolVersion, _webWsId, WebWorkspaceCommandKind.Navigate, Url: safeUrl));
+        WebWsViewportHost.Focus();
+    }
+
+    private async void WebWsBackBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || !_webWsActive || string.IsNullOrWhiteSpace(_webWsId)) return;
+        await _client.SendWebWorkspaceCommandAsync(new WebWorkspaceCommandMessage(
+            WebWorkspaceProtocol.ProtocolVersion, _webWsId, WebWorkspaceCommandKind.Back));
+        WebWsViewportHost.Focus();
+    }
+
+    private async void WebWsForwardBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || !_webWsActive || string.IsNullOrWhiteSpace(_webWsId)) return;
+        await _client.SendWebWorkspaceCommandAsync(new WebWorkspaceCommandMessage(
+            WebWorkspaceProtocol.ProtocolVersion, _webWsId, WebWorkspaceCommandKind.Forward));
+        WebWsViewportHost.Focus();
+    }
+
+    private async void WebWsReloadBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || !_webWsActive || string.IsNullOrWhiteSpace(_webWsId)) return;
+        await _client.SendWebWorkspaceCommandAsync(new WebWorkspaceCommandMessage(
+            WebWorkspaceProtocol.ProtocolVersion, _webWsId, WebWorkspaceCommandKind.Reload));
+        WebWsViewportHost.Focus();
+    }
+
+    private async void WebWsClearProfileBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || !_webWsActive || string.IsNullOrWhiteSpace(_webWsId)) return;
+        await _client.SendWebWorkspaceCommandAsync(new WebWorkspaceCommandMessage(
+            WebWorkspaceProtocol.ProtocolVersion, _webWsId, WebWorkspaceCommandKind.ClearProfile));
+    }
+
+    private void OnWebWorkspaceApprovalReceived(object? sender, WebWorkspaceApprovalMessage app)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _webWsId = app.WorkspaceId;
+            _webWsActive = true;
+            _webWsInputEnabled = true;
+            _webWsViewportWidth = Math.Max(320, app.ViewportWidth);
+            _webWsViewportHeight = Math.Max(240, app.ViewportHeight);
+            _webWsFpsWindowUtc = DateTime.UtcNow;
+            _webWsFramesInWindow = 0;
+
+            if (!WebWsUrlBox.IsKeyboardFocusWithin && !string.IsNullOrWhiteSpace(app.CurrentUrl))
+                WebWsUrlBox.Text = app.CurrentUrl;
+
+            SetWebWorkspaceControls(pending: false, active: true, inputEnabled: true,
+                statusText: $"Approved! Side-by-side Web Workspace is live ({_webWsViewportWidth}×{_webWsViewportHeight}) — click viewport to interact independently.");
+        });
+    }
+
+    private void OnWebWorkspaceDenialReceived(object? sender, WebWorkspaceDenialMessage denial)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _webWsId = null;
+            _webWsActive = false;
+            WebWsPreviewImage.Source = null;
+            WebWsPlaceholderOverlay.Visibility = Visibility.Visible;
+            WebWsPlaceholderTitle.Text = "Web Workspace Request Denied";
+            WebWsPlaceholderSubtitle.Text = denial.Reason;
+            SetWebWorkspaceControls(pending: false, active: false, inputEnabled: false,
+                statusText: denial.Reason);
+        });
+    }
+
+    private void OnWebWorkspaceStopReceived(object? sender, WebWorkspaceStopMessage stop)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var msg = string.IsNullOrWhiteSpace(stop.Reason)
+                ? (stop.RevokedByHost ? "Web Workspace was closed by the local Host user." : "Web Workspace stopped.")
+                : stop.Reason;
+            ResetWebWorkspaceUI(msg, sendStopToHost: false);
+        });
+    }
+
+    private void OnWebWorkspaceStatusReceived(object? sender, WebWorkspaceStatusMessage status)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!_webWsActive || !string.Equals(_webWsId, status.WorkspaceId, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _webWsInputEnabled = status.InputEnabled;
+            if (status.ViewportWidth > 0 && status.ViewportHeight > 0)
+            {
+                _webWsViewportWidth = status.ViewportWidth;
+                _webWsViewportHeight = status.ViewportHeight;
+            }
+
+            if (!WebWsUrlBox.IsKeyboardFocusWithin && !string.IsNullOrWhiteSpace(status.CurrentUrl))
+                WebWsUrlBox.Text = status.CurrentUrl;
+
+            SetWebWorkspaceControls(
+                pending: false,
+                active: status.IsActive,
+                inputEnabled: status.InputEnabled,
+                statusText: status.Message ?? (status.InputEnabled
+                    ? $"Live — {status.CurrentUrl} (independent input active)"
+                    : $"Input paused by Host user (View Only) — {status.CurrentUrl}"));
+        });
+    }
+
+    private void OnWebWorkspaceFrameReceived(object? sender, byte[] payload)
+    {
+        if (!_webWsActive) return;
+        if (!WebWorkspaceFrameCodec.TryUnpack(payload, out var wid, out int vw, out int vh, out var jpegSpan))
+            return;
+        if (!string.Equals(_webWsId, wid.ToString("D"), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var jpegCopy = jpegSpan.ToArray();
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_webWsActive) return;
+            try
+            {
+                _webWsViewportWidth = vw;
+                _webWsViewportHeight = vh;
+
+                using var ms = new MemoryStream(jpegCopy);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+
+                WebWsPreviewImage.Source = bmp;
+                WebWsPlaceholderOverlay.Visibility = Visibility.Collapsed;
+
+                _webWsFramesInWindow++;
+                var elapsed = (DateTime.UtcNow - _webWsFpsWindowUtc).TotalSeconds;
+                if (elapsed >= 1.5)
+                {
+                    var fps = _webWsFramesInWindow / elapsed;
+                    WebWsFpsText.Text = $"{vw}×{vh} · {fps:F1} fps";
+                    _webWsFramesInWindow = 0;
+                    _webWsFpsWindowUtc = DateTime.UtcNow;
+                }
+            }
+            catch { }
+        }));
+    }
+
+    private void SetWebWorkspaceControls(bool pending, bool active, bool inputEnabled, string statusText)
+    {
+        WebWsLaunchBtn.IsEnabled = !pending && !active;
+        WebWsStopBtn.IsEnabled = pending || active;
+        WebWsBackBtn.IsEnabled = active && inputEnabled;
+        WebWsForwardBtn.IsEnabled = active && inputEnabled;
+        WebWsReloadBtn.IsEnabled = active;
+        WebWsClearProfileBtn.IsEnabled = active && inputEnabled;
+        WebWsStatusText.Text = statusText;
+
+        if (active && inputEnabled)
+        {
+            WebWsModeBadge.Background = ColorBrush("#1f3a2e");
+            WebWsModeBadgeText.Foreground = ColorBrush("#a6e3a1");
+            WebWsModeBadgeText.Text = "LIVE · INDEPENDENT INPUT";
+        }
+        else if (active && !inputEnabled)
+        {
+            WebWsModeBadge.Background = ColorBrush("#243652");
+            WebWsModeBadgeText.Foreground = ColorBrush("#89b4fa");
+            WebWsModeBadgeText.Text = "PAUSED BY HOST (VIEW ONLY)";
+        }
+        else if (pending)
+        {
+            WebWsModeBadge.Background = ColorBrush("#3b321d");
+            WebWsModeBadgeText.Foreground = ColorBrush("#f9e2af");
+            WebWsModeBadgeText.Text = "PENDING HOST APPROVAL";
+        }
+        else
+        {
+            WebWsModeBadge.Background = ColorBrush("#313244");
+            WebWsModeBadgeText.Foreground = ColorBrush("#a6adc8");
+            WebWsModeBadgeText.Text = "IDLE";
+            WebWsFpsText.Text = "";
+        }
+    }
+
+    private void ResetWebWorkspaceUI(string reason, bool sendStopToHost)
+    {
+        if (sendStopToHost && _client is not null && !string.IsNullOrWhiteSpace(_webWsId) && _webWsActive)
+            _ = _client.StopWebWorkspaceAsync(_webWsId, reason);
+
+        _webWsId = null;
+        _webWsActive = false;
+        _webWsInputEnabled = true;
+        WebWsPreviewImage.Source = null;
+        WebWsPlaceholderOverlay.Visibility = Visibility.Visible;
+        WebWsPlaceholderTitle.Text = "Side-by-Side Web Workspace";
+        WebWsPlaceholderSubtitle.Text = reason;
+        SetWebWorkspaceControls(pending: false, active: false, inputEnabled: false, statusText: reason);
+    }
+
+    private bool TryMapWebWsPointer(MouseEventArgs e, out double x, out double y)
+    {
+        x = 0;
+        y = 0;
+        if (!_webWsActive || !_webWsInputEnabled || string.IsNullOrWhiteSpace(_webWsId)) return false;
+        if (WebWsPreviewImage.Source is null || _webWsViewportWidth <= 0 || _webWsViewportHeight <= 0) return false;
+
+        var pos = e.GetPosition(WebWsPreviewImage);
+        if (!RemoteAdminTool.Viewer.RemoteDesktop.RemoteDesktopViewportMapper.TryMapPoint(
+                pos.X, pos.Y,
+                WebWsPreviewImage.ActualWidth, WebWsPreviewImage.ActualHeight,
+                _webWsViewportWidth, _webWsViewportHeight,
+                out int rx, out int ry))
+        {
+            return false;
+        }
+
+        x = rx;
+        y = ry;
+        return true;
+    }
+
+    private static int GetCdpModifiers()
+    {
+        int m = 0;
+        var mods = Keyboard.Modifiers;
+        if ((mods & ModifierKeys.Alt) != 0) m |= 1;
+        if ((mods & ModifierKeys.Control) != 0) m |= 2;
+        if ((mods & ModifierKeys.Windows) != 0) m |= 4;
+        if ((mods & ModifierKeys.Shift) != 0) m |= 8;
+        return m;
+    }
+
+    private void WebWsPreviewImage_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_client is null || !TryMapWebWsPointer(e, out var x, out var y)) return;
+
+        var now = DateTime.UtcNow;
+        if ((now - _webWsLastMouseMoveUtc).TotalMilliseconds < 40) return;
+        _webWsLastMouseMoveUtc = now;
+
+        _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            _webWsId!,
+            WebWorkspaceInputKind.MouseMove,
+            X: x,
+            Y: y,
+            Modifiers: GetCdpModifiers()));
+    }
+
+    private void WebWsPreviewImage_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        WebWsViewportHost.Focus();
+        Keyboard.Focus(WebWsViewportHost);
+
+        if (_client is null || !TryMapWebWsPointer(e, out var x, out var y)) return;
+
+        byte btn = e.ChangedButton switch
+        {
+            MouseButton.Right => 1,
+            MouseButton.Middle => 2,
+            _ => 0
+        };
+
+        _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            _webWsId!,
+            WebWorkspaceInputKind.MouseDown,
+            X: x,
+            Y: y,
+            Button: btn,
+            ClickCount: Math.Clamp(e.ClickCount, 1, 3),
+            Modifiers: GetCdpModifiers()));
+    }
+
+    private void WebWsPreviewImage_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_client is null || !TryMapWebWsPointer(e, out var x, out var y)) return;
+
+        byte btn = e.ChangedButton switch
+        {
+            MouseButton.Right => 1,
+            MouseButton.Middle => 2,
+            _ => 0
+        };
+
+        _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            _webWsId!,
+            WebWorkspaceInputKind.MouseUp,
+            X: x,
+            Y: y,
+            Button: btn,
+            ClickCount: 1,
+            Modifiers: GetCdpModifiers()));
+    }
+
+    private void WebWsPreviewImage_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_client is null || !TryMapWebWsPointer(e, out var x, out var y)) return;
+
+        e.Handled = true;
+        _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            _webWsId!,
+            WebWorkspaceInputKind.MouseWheel,
+            X: x,
+            Y: y,
+            DeltaX: 0,
+            DeltaY: -e.Delta,
+            Modifiers: GetCdpModifiers()));
+    }
+
+    private void WebWsViewport_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_client is null || !_webWsActive || !_webWsInputEnabled || string.IsNullOrWhiteSpace(_webWsId)) return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        int vk = KeyInterop.VirtualKeyFromKey(key);
+        int mods = GetCdpModifiers();
+        bool hasCtrlOrAlt = (mods & (1 | 2 | 4)) != 0;
+
+        string? cdpKey = MapSpecialKeyToCdpKey(key);
+        if (cdpKey is not null || hasCtrlOrAlt)
+        {
+            e.Handled = true;
+            var keyName = cdpKey ?? (key >= Key.A && key <= Key.Z ? key.ToString().ToLowerInvariant() : key.ToString());
+            _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+                WebWorkspaceProtocol.ProtocolVersion,
+                _webWsId!,
+                WebWorkspaceInputKind.KeyDown,
+                Modifiers: mods,
+                VirtualKeyCode: vk,
+                Key: keyName));
+
+            if (key == Key.Space && !hasCtrlOrAlt)
+            {
+                _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+                    WebWorkspaceProtocol.ProtocolVersion,
+                    _webWsId!,
+                    WebWorkspaceInputKind.TextInput,
+                    Modifiers: mods,
+                    Text: " "));
+            }
+        }
+    }
+
+    private void WebWsViewport_PreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (_client is null || !_webWsActive || !_webWsInputEnabled || string.IsNullOrWhiteSpace(_webWsId)) return;
+        if (string.IsNullOrEmpty(e.Text)) return;
+
+        // Ignore control chars like \r or \b (already handled by PreviewKeyDown)
+        if (e.Text.Length == 1 && char.IsControl(e.Text[0])) return;
+
+        e.Handled = true;
+        _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            _webWsId!,
+            WebWorkspaceInputKind.TextInput,
+            Modifiers: GetCdpModifiers(),
+            Text: e.Text));
+    }
+
+    private void WebWsViewport_PreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        if (_client is null || !_webWsActive || !_webWsInputEnabled || string.IsNullOrWhiteSpace(_webWsId)) return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        int vk = KeyInterop.VirtualKeyFromKey(key);
+        string? cdpKey = MapSpecialKeyToCdpKey(key);
+        int mods = GetCdpModifiers();
+        bool hasCtrlOrAlt = (mods & (1 | 2 | 4)) != 0;
+
+        if (cdpKey is not null || hasCtrlOrAlt)
+        {
+            e.Handled = true;
+            _ = _client.SendWebWorkspaceInputAsync(new WebWorkspaceInputMessage(
+                WebWorkspaceProtocol.ProtocolVersion,
+                _webWsId!,
+                WebWorkspaceInputKind.KeyUp,
+                Modifiers: mods,
+                VirtualKeyCode: vk,
+                Key: cdpKey ?? key.ToString()));
+        }
+    }
+
+    private static string? MapSpecialKeyToCdpKey(Key key) => key switch
+    {
+        Key.Enter => "Enter",
+        Key.Back => "Backspace",
+        Key.Tab => "Tab",
+        Key.Escape => "Escape",
+        Key.Delete => "Delete",
+        Key.Insert => "Insert",
+        Key.Home => "Home",
+        Key.End => "End",
+        Key.PageUp => "PageUp",
+        Key.PageDown => "PageDown",
+        Key.Left => "ArrowLeft",
+        Key.Right => "ArrowRight",
+        Key.Up => "ArrowUp",
+        Key.Down => "ArrowDown",
+        Key.Space => " ",
+        Key.F1 => "F1",
+        Key.F2 => "F2",
+        Key.F3 => "F3",
+        Key.F4 => "F4",
+        Key.F5 => "F5",
+        Key.F6 => "F6",
+        Key.F7 => "F7",
+        Key.F8 => "F8",
+        Key.F9 => "F9",
+        Key.F10 => "F10",
+        Key.F11 => "F11",
+        Key.F12 => "F12",
+        _ => null
+    };
+
     // ---- Monitor selector ----
 
     private void OnMonitorListReceived(object? sender, MonitorInfoData[] monitors)
@@ -1949,10 +2457,12 @@ public partial class MainWindow : Window
         CameraPanel.Visibility = Visibility.Collapsed;
         ResetRemoteDesktopUI("Remote session disconnected.", sendStopToHost: true);
         ResetTunnelsUI(sendStopToHost: true);
+        ResetWebWorkspaceUI("Remote session disconnected.", sendStopToHost: true);
         RdMonitorSelector.Items.Clear();
         RdMonitorSelector.Visibility = Visibility.Collapsed;
         RemoteDesktopPanel.Visibility = Visibility.Collapsed;
         TunnelsPanel.Visibility = Visibility.Collapsed;
+        WebWorkspacePanel.Visibility = Visibility.Collapsed;
         _activeSessionMachineId = null;
         SetSidebarCollapsed(false);
         _remoteWidth = 0;
@@ -2061,6 +2571,10 @@ public partial class MainWindow : Window
     {
         SetSessionTab(7);
     }
+    private void TabWebWorkspaceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSessionTab(8);
+    }
 
     private void SetSessionTab(int tab)
     {
@@ -2072,6 +2586,7 @@ public partial class MainWindow : Window
         CameraPanel.Visibility        = tab == 5 ? Visibility.Visible : Visibility.Collapsed;
         RemoteDesktopPanel.Visibility = tab == 6 ? Visibility.Visible : Visibility.Collapsed;
         TunnelsPanel.Visibility       = tab == 7 ? Visibility.Visible : Visibility.Collapsed;
+        WebWorkspacePanel.Visibility  = tab == 8 ? Visibility.Visible : Visibility.Collapsed;
 
         // Camera is stopped immediately when leaving its tab, revoking Host-side permission.
         if (tab != 5)
@@ -2098,7 +2613,7 @@ public partial class MainWindow : Window
         }
 
         // Update tab button highlight
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn, TabWebWorkspaceBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             bool active = i == tab;

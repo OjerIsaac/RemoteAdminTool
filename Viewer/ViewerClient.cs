@@ -64,6 +64,13 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<byte[]>? TunnelConnDataReceived;
     public event EventHandler<TunnelConnCloseMessage>? TunnelConnCloseReceived;
 
+    // ---- Consented Side-by-Side Web Workspace events ----
+    public event EventHandler<WebWorkspaceApprovalMessage>? WebWorkspaceApprovalReceived;
+    public event EventHandler<WebWorkspaceDenialMessage>? WebWorkspaceDenialReceived;
+    public event EventHandler<WebWorkspaceStopMessage>? WebWorkspaceStopReceived;
+    public event EventHandler<byte[]>? WebWorkspaceFrameReceived;
+    public event EventHandler<WebWorkspaceStatusMessage>? WebWorkspaceStatusReceived;
+
     /// <summary>
     /// Connect to the relay server and authenticate.
     /// - Sub-admins: pass their LicenseKey and AdminToken.
@@ -371,6 +378,27 @@ public sealed class ViewerClient : IAsyncDisposable
                     case MessageType.TunnelConnClose:
                         TunnelConnCloseReceived?.Invoke(this, JsonSerializer.Deserialize<TunnelConnCloseMessage>(payload));
                         break;
+
+                    // ---- Consented Side-by-Side Web Workspace ----
+                    case MessageType.WebWorkspaceApproval:
+                        WebWorkspaceApprovalReceived?.Invoke(this, JsonSerializer.Deserialize<WebWorkspaceApprovalMessage>(payload));
+                        break;
+
+                    case MessageType.WebWorkspaceDenial:
+                        WebWorkspaceDenialReceived?.Invoke(this, JsonSerializer.Deserialize<WebWorkspaceDenialMessage>(payload));
+                        break;
+
+                    case MessageType.WebWorkspaceStop:
+                        WebWorkspaceStopReceived?.Invoke(this, JsonSerializer.Deserialize<WebWorkspaceStopMessage>(payload));
+                        break;
+
+                    case MessageType.WebWorkspaceFrame:
+                        WebWorkspaceFrameReceived?.Invoke(this, payload);
+                        break;
+
+                    case MessageType.WebWorkspaceStatus:
+                        WebWorkspaceStatusReceived?.Invoke(this, JsonSerializer.Deserialize<WebWorkspaceStatusMessage>(payload));
+                        break;
                 }
             }
         }
@@ -459,6 +487,31 @@ public sealed class ViewerClient : IAsyncDisposable
         if (_stream is null) return;
         await MessageFraming.WriteFrameAsync(_stream, MessageType.TunnelConnData, packedPayload);
     }
+
+    // ---- Consented Side-by-Side Web Workspace ----
+
+    public Task RequestWebWorkspaceAsync(string workspaceId, string initialUrl, int viewportWidth = 960, int viewportHeight = 680) =>
+        SendAsync(MessageType.WebWorkspaceRequest, new WebWorkspaceRequestMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            workspaceId,
+            initialUrl,
+            viewportWidth,
+            viewportHeight,
+            OperatorId: "",          // Stamped authoritatively by RelayServer
+            OperatorDisplayName: ""));
+
+    public Task StopWebWorkspaceAsync(string workspaceId, string reason = "Stopped by Viewer.") =>
+        SendAsync(MessageType.WebWorkspaceStop, new WebWorkspaceStopMessage(
+            WebWorkspaceProtocol.ProtocolVersion,
+            workspaceId,
+            reason,
+            RevokedByHost: false));
+
+    public Task SendWebWorkspaceInputAsync(WebWorkspaceInputMessage input) =>
+        SendAsync(MessageType.WebWorkspaceInput, input);
+
+    public Task SendWebWorkspaceCommandAsync(WebWorkspaceCommandMessage cmd) =>
+        SendAsync(MessageType.WebWorkspaceCommand, cmd);
 
     // ---- Input forwarding ----
 

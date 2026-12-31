@@ -166,6 +166,39 @@ public static class ConsentDialog
             ShowRemoteDesktopDialog(operatorDisplayName, operatorId, requestedMode, isEscalation));
     }
 
+    /// <summary>
+    /// Explicit local interactive consent prompt for the Visible Side-by-Side Web Workspace.
+    /// Always requires an explicit local click on the interactive desktop (never bypassed by
+    /// silent mode, unattended mode, or Windows Service execution). Defaults to Deny.
+    /// </summary>
+    public static bool RequestWebWorkspaceConsent(
+        string operatorDisplayName,
+        string operatorId,
+        string initialUrl,
+        bool interactiveDesktopAvailable)
+    {
+        if (!interactiveDesktopAvailable || !Environment.UserInteractive)
+            return false;
+
+        return TrayApplicationContext.InvokeOnUiThread(() =>
+        {
+            var result = MessageBox.Show(
+                $"An authorized administrator is requesting to open a visible side-by-side Web Workspace browser window on your screen.\n\n" +
+                $"Operator: {operatorDisplayName} ({operatorId})\n" +
+                $"Initial URL: {initialUrl}\n\n" +
+                "• The browser opens visibly on the right side of your screen using a clean isolated profile (your personal Chrome/Edge stays untouched).\n" +
+                "• The administrator interacts only inside that window — your mouse and keyboard remain completely free.\n" +
+                "• You can pause input or close the window (X) at any time to immediately revoke access.\n\n" +
+                "Allow this side-by-side Web Workspace?",
+                "Remote Admin - Web Workspace Permission Required",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2,
+                MessageBoxOptions.DefaultDesktopOnly);
+            return result == DialogResult.Yes;
+        });
+    }
+
     private static RemoteDesktopConsentResult ShowRemoteDesktopDialog(
         string operatorDisplayName,
         string operatorId,

@@ -47,6 +47,10 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.Tunnels.HostTunnelService _tunnels = new();
     private readonly SemaphoreSlim _tunnelRequestGate = new(1, 1);
 
+    // Consented Side-by-Side Web Workspace (visible browser driven via loopback CDP — zero SendInput)
+    private readonly RemoteAdminTool.Host.WebWorkspace.HostWebWorkspaceService _webWorkspace = new();
+    private readonly SemaphoreSlim _webWorkspaceRequestGate = new(1, 1);
+
     private bool _silentMode; // runtime toggle - only effective when _allowRemoteSilentMode is true
     private volatile bool _inActiveSession;
     private volatile bool _streamScreenFrames = true;
@@ -72,6 +76,7 @@ public sealed class HostAgent
     public event EventHandler<bool>? CameraStateChanged;
     public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName, string? SharedWindowTitle)>? RemoteDesktopStateChanged;
     public event EventHandler<int>? TunnelsStateChanged;
+    public event EventHandler<(bool IsActive, string? OperatorDisplayName, string? CurrentUrl, bool InputEnabled)>? WebWorkspaceStateChanged;
 
     private sealed class WinFormsRemoteDesktopConsentPrompter : RemoteAdminTool.Host.RemoteDesktop.IRemoteDesktopConsentPrompter
     {
@@ -105,6 +110,7 @@ public sealed class HostAgent
         _remoteDesktopService = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopService(_remoteDesktopAuth);
         _remoteDesktopInput = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController(
             new RemoteAdminTool.Host.RemoteDesktop.Win32RemoteDesktopInputSink(_input));
+        _webWorkspace.StateChanged += (_, state) => WebWorkspaceStateChanged?.Invoke(this, state);
     }
 
     /// <summary>
@@ -365,11 +371,12 @@ public sealed class HostAgent
         var finished = await Task.WhenAny(sendTask, receiveTask);
         cts.Cancel();
 
-        // Clean up shell, stats, consent-based Remote Desktop, active Tunnels, and any in-flight uploads when session ends
+        // Clean up shell, stats, consent-based Remote Desktop, active Tunnels, Web Workspace, and any in-flight uploads when session ends
         StopShell();
         StopStats();
         StopRemoteDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         StopAllTunnelsLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
+        StopWebWorkspaceLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         CleanupIncomingUploads();
 
         try { await Task.WhenAll(sendTask, receiveTask); }
@@ -912,6 +919,22 @@ public sealed class HostAgent
 
                 case MessageType.TunnelConnClose:
                     HandleTunnelConnClose(payload);
+                    break;
+
+                case MessageType.WebWorkspaceRequest:
+                    _ = Task.Run(() => HandleWebWorkspaceRequestAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.WebWorkspaceStop:
+                    HandleWebWorkspaceStopFromViewer(payload);
+                    break;
+
+                case MessageType.WebWorkspaceInput:
+                    _ = Task.Run(() => HandleWebWorkspaceInputAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.WebWorkspaceCommand:
+                    _ = Task.Run(() => HandleWebWorkspaceCommandAsync(payload, ct), ct);
                     break;
 
                 case MessageType.Heartbeat:
@@ -1554,6 +1577,208 @@ public sealed class HostAgent
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Console.WriteLine($"[Tunnels] Send {type} error: {ex.Message}");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CONSENTED SIDE-BY-SIDE WEB WORKSPACE (Visible Browser + Independent CDP Input)
+    // -------------------------------------------------------------------------
+
+    /// <summary>Local banner/tray action: immediately closes the Web Workspace browser and notifies Viewer.</summary>
+    public void RevokeWebWorkspace(string reason = "Stopped by local user on Host.")
+    {
+        StopWebWorkspaceLocal(reason, revokedByHost: true, notifyViewer: true);
+    }
+
+    /// <summary>Local banner action: toggles Viewer remote input between active and paused (View Only).</summary>
+    public void ToggleWebWorkspaceInput()
+    {
+        _webWorkspace.ToggleInputEnabled();
+    }
+
+    private void StopWebWorkspaceLocal(string reason, bool revokedByHost, bool notifyViewer)
+    {
+        var activeId = _webWorkspace.ActiveWorkspaceIdString;
+        bool wasActive = _webWorkspace.IsActive;
+        _ = Task.Run(async () =>
+        {
+            await _webWorkspace.StopAsync(reason, revokedByHost, notifyEnded: false);
+            if (notifyViewer && wasActive && _stream is not null)
+            {
+                var stopMsg = new WebWorkspaceStopMessage(
+                    WebWorkspaceProtocol.ProtocolVersion,
+                    activeId,
+                    reason,
+                    revokedByHost);
+                await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceStop, stopMsg, CancellationToken.None);
+            }
+        });
+    }
+
+    private async Task HandleWebWorkspaceRequestAsync(byte[] payload, CancellationToken ct)
+    {
+        if (!await _webWorkspaceRequestGate.WaitAsync(0, ct))
+        {
+            var busy = new WebWorkspaceDenialMessage(
+                WebWorkspaceProtocol.ProtocolVersion,
+                Guid.Empty.ToString("D"),
+                "Another Web Workspace approval prompt is already open on the Host.");
+            await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceDenial, busy, ct);
+            return;
+        }
+
+        try
+        {
+            var req = JsonSerializer.Deserialize<WebWorkspaceRequestMessage>(payload);
+            var (valid, err) = WebWorkspaceProtocol.ValidateRequest(req);
+            if (!valid || !Guid.TryParse(req.WorkspaceId, out var workspaceGuid))
+            {
+                await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceDenial, new WebWorkspaceDenialMessage(
+                    WebWorkspaceProtocol.ProtocolVersion, req.WorkspaceId, err ?? "Invalid Web Workspace request."), ct);
+                return;
+            }
+
+            var (_, safeUrl, _) = WebWorkspaceProtocol.TryNormalizeSafeUrl(req.InitialUrl);
+            bool interactive = _interactiveCameraConsentAvailable && Environment.UserInteractive;
+            var opDisplay = string.IsNullOrWhiteSpace(req.OperatorDisplayName) ? req.OperatorId : req.OperatorDisplayName;
+
+            bool approved = ConsentDialog.RequestWebWorkspaceConsent(opDisplay, req.OperatorId, safeUrl, interactive);
+            Console.WriteLine($"[WebWorkspace] Permission {(approved ? "APPROVED" : "DENIED")} for {safeUrl} (Operator={req.OperatorId})");
+
+            if (!approved)
+            {
+                await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceDenial, new WebWorkspaceDenialMessage(
+                    WebWorkspaceProtocol.ProtocolVersion,
+                    req.WorkspaceId,
+                    interactive
+                        ? "Local user denied the Web Workspace request."
+                        : "Web Workspace requires explicit local approval on an interactive desktop and is disabled in Windows Service mode."), ct);
+                return;
+            }
+
+            var (started, startErr, width, height) = await _webWorkspace.StartAsync(
+                workspaceGuid,
+                req.OperatorId,
+                opDisplay,
+                safeUrl,
+                sendFrameAsync: SendWebWorkspaceFrameBytesAsync,
+                sendStatusAsync: (statusMsg, token) => SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceStatus, statusMsg, token),
+                onEnded: (reason, revokedByHost) =>
+                {
+                    if (_stream is not null)
+                    {
+                        var stopMsg = new WebWorkspaceStopMessage(
+                            WebWorkspaceProtocol.ProtocolVersion,
+                            req.WorkspaceId,
+                            reason,
+                            revokedByHost);
+                        _ = Task.Run(() => SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceStop, stopMsg, CancellationToken.None));
+                    }
+                },
+                ct: ct);
+
+            if (!started)
+            {
+                await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceDenial, new WebWorkspaceDenialMessage(
+                    WebWorkspaceProtocol.ProtocolVersion,
+                    req.WorkspaceId,
+                    startErr ?? "Could not start Web Workspace browser on Host."), ct);
+                return;
+            }
+
+            await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceApproval, new WebWorkspaceApprovalMessage(
+                WebWorkspaceProtocol.ProtocolVersion,
+                req.WorkspaceId,
+                req.OperatorId,
+                safeUrl,
+                width,
+                height), ct);
+
+            await SendWebWorkspacePayloadAsync(MessageType.WebWorkspaceStatus, new WebWorkspaceStatusMessage(
+                WebWorkspaceProtocol.ProtocolVersion,
+                req.WorkspaceId,
+                IsActive: true,
+                InputEnabled: true,
+                CurrentUrl: safeUrl,
+                PageTitle: "Web Workspace",
+                ViewportWidth: width,
+                ViewportHeight: height,
+                Message: "Side-by-side Web Workspace is live (independent input active)."), ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[WebWorkspace] Request error: {ex.Message}");
+        }
+        finally
+        {
+            _webWorkspaceRequestGate.Release();
+        }
+    }
+
+    private void HandleWebWorkspaceStopFromViewer(byte[] payload)
+    {
+        string reason = "Stopped by Viewer.";
+        try
+        {
+            var stop = JsonSerializer.Deserialize<WebWorkspaceStopMessage>(payload);
+            if (!string.IsNullOrWhiteSpace(stop.Reason)) reason = stop.Reason;
+        }
+        catch { }
+
+        StopWebWorkspaceLocal(reason, revokedByHost: false, notifyViewer: false);
+    }
+
+    private async Task HandleWebWorkspaceInputAsync(byte[] payload, CancellationToken ct)
+    {
+        try
+        {
+            var input = JsonSerializer.Deserialize<WebWorkspaceInputMessage>(payload);
+            await _webWorkspace.ApplyInputAsync(input, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[WebWorkspace] Input error: {ex.Message}");
+        }
+    }
+
+    private async Task HandleWebWorkspaceCommandAsync(byte[] payload, CancellationToken ct)
+    {
+        try
+        {
+            var cmd = JsonSerializer.Deserialize<WebWorkspaceCommandMessage>(payload);
+            await _webWorkspace.ApplyCommandAsync(cmd, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[WebWorkspace] Command error: {ex.Message}");
+        }
+    }
+
+    private async Task SendWebWorkspaceFrameBytesAsync(byte[] framePayload, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null || !_inActiveSession) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, MessageType.WebWorkspaceFrame, framePayload, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[WebWorkspace] Frame send error: {ex.Message}");
+        }
+    }
+
+    private async Task SendWebWorkspacePayloadAsync<T>(MessageType type, T msg, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, type, JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[WebWorkspace] Send {type} error: {ex.Message}");
         }
     }
 

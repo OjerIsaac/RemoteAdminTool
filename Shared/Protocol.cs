@@ -103,6 +103,16 @@ public enum MessageType : byte
     TunnelConnAck   = 135, // Host -> Viewer: TCP socket connect result (success/error)
     TunnelConnData  = 136, // Either direction: binary framed raw TCP bytes ([16B TunnelId][16B ConnId][bytes])
     TunnelConnClose = 137, // Either direction: close TCP socket ConnectionId
+
+    // ---- Consented Side-by-Side Web Workspace (Independent Browser Input via CDP) ----
+    WebWorkspaceRequest  = 140, // Viewer -> Relay -> Host: request explicit local approval for visible side-by-side browser
+    WebWorkspaceApproval = 141, // Host -> Relay -> Viewer: explicit local approval bound to WorkspaceId + OperatorId
+    WebWorkspaceDenial   = 142, // Host -> Relay -> Viewer: explicit denial or non-interactive/browser-missing error
+    WebWorkspaceStop     = 143, // Either direction: cleanly close workspace or Host revocation
+    WebWorkspaceFrame    = 144, // Host -> Relay -> Viewer: binary framed JPEG viewport frame
+    WebWorkspaceInput    = 145, // Viewer -> Relay -> Host: independent mouse/keyboard event dispatched via CDP
+    WebWorkspaceCommand  = 146, // Viewer -> Relay -> Host: Navigate, Back, Forward, Reload, Resize, ClearProfile
+    WebWorkspaceStatus   = 147, // Host -> Relay -> Viewer: current URL, page title, input enabled/paused, viewport size
 }
 
 public readonly record struct MouseMoveMessage(int X, int Y);

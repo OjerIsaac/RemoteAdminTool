@@ -1,5 +1,6 @@
 using System.Windows.Forms;
 using RemoteAdminTool.Host.RemoteDesktop;
+using RemoteAdminTool.Host.WebWorkspace;
 using RemoteAdminTool.Shared;
 
 namespace RemoteAdminTool.Host;
@@ -16,8 +17,10 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _stopRemoteDesktopItem;
     private readonly ToolStripMenuItem _stopTunnelsItem;
+    private readonly ToolStripMenuItem _stopWebWorkspaceItem;
     private readonly ToolStripMenuItem _stopCameraItem;
     private RemoteDesktopBannerForm? _remoteDesktopBanner;
+    private WebWorkspaceBannerForm? _webWorkspaceBanner;
 
     // ======================================================================
     // REMOTE DESKTOP BANNER SWITCH
@@ -32,6 +35,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     public event EventHandler? StopRemoteDesktopRequested;
     public event EventHandler? DowngradeRemoteDesktopToViewOnlyRequested;
     public event EventHandler? StopTunnelsRequested;
+    public event EventHandler? StopWebWorkspaceRequested;
+    public event EventHandler? ToggleWebWorkspaceInputRequested;
 
     public TrayApplicationContext()
     {
@@ -57,6 +62,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _stopTunnelsItem = new ToolStripMenuItem("Stop Active Tunnels") { Enabled = false };
         _stopTunnelsItem.Click += (_, _) => StopTunnelsRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_stopTunnelsItem);
+
+        _stopWebWorkspaceItem = new ToolStripMenuItem("Stop Active Web Workspace") { Enabled = false };
+        _stopWebWorkspaceItem.Click += (_, _) => StopWebWorkspaceRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(_stopWebWorkspaceItem);
 
         _stopCameraItem = new ToolStripMenuItem("Stop camera streaming") { Enabled = false };
         _stopCameraItem.Click += (_, _) => StopCameraRequested?.Invoke(this, EventArgs.Empty);
@@ -113,6 +122,38 @@ public sealed class TrayApplicationContext : ApplicationContext
                 SetStatus($"TUNNEL ACTIVE ({activeTunnelCount})");
             else
                 SetStatus("viewer connected");
+        });
+    }
+
+    public void SetWebWorkspaceState(bool isActive, string? operatorDisplayName, string? currentUrl, bool inputEnabled)
+    {
+        RunOnUi(() =>
+        {
+            _stopWebWorkspaceItem.Enabled = isActive;
+
+            if (isActive)
+            {
+                if (_webWorkspaceBanner is null || _webWorkspaceBanner.IsDisposed)
+                {
+                    _webWorkspaceBanner = new WebWorkspaceBannerForm();
+                    _webWorkspaceBanner.StopRequested += (_, _) =>
+                        StopWebWorkspaceRequested?.Invoke(this, EventArgs.Empty);
+                    _webWorkspaceBanner.ToggleInputRequested += (_, _) =>
+                        ToggleWebWorkspaceInputRequested?.Invoke(this, EventArgs.Empty);
+                }
+
+                _webWorkspaceBanner.UpdateState(operatorDisplayName, currentUrl, inputEnabled);
+                if (!_webWorkspaceBanner.Visible)
+                    _webWorkspaceBanner.Show();
+
+                SetStatus(inputEnabled ? "WEB WORKSPACE ACTIVE" : "WEB WORKSPACE (PAUSED)");
+            }
+            else
+            {
+                if (_webWorkspaceBanner is not null && !_webWorkspaceBanner.IsDisposed)
+                    _webWorkspaceBanner.HideForInactiveSession();
+                SetStatus("viewer connected");
+            }
         });
     }
 
@@ -186,6 +227,11 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 _remoteDesktopBanner.Dispose();
                 _remoteDesktopBanner = null;
+            }
+            if (_webWorkspaceBanner is not null && !_webWorkspaceBanner.IsDisposed)
+            {
+                _webWorkspaceBanner.Dispose();
+                _webWorkspaceBanner = null;
             }
             if (!_uiMarshal.IsDisposed)
                 _uiMarshal.Dispose();
