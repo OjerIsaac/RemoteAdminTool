@@ -384,8 +384,18 @@ $latestViewer = Get-ChildItem (Join-Path $root "dist") -Directory -ErrorAction S
     Where-Object { Test-Path $_ } |
     Select-Object -First 1
 if ($latestViewer) {
-    Copy-Item $latestViewer (Join-Path $distOut "Viewer.exe") -Force
-    $copiedViewer = $true
+    $destViewer = Join-Path $distOut "Viewer.exe"
+    try {
+        Copy-Item $latestViewer $destViewer -Force
+        $copiedViewer = $true
+    } catch {
+        if (Test-Path $destViewer) {
+            Write-Host "  Note: $destViewer is currently open - keeping existing Viewer.exe in folder." -ForegroundColor Yellow
+            $copiedViewer = $true
+        } else {
+            throw
+        }
+    }
 } else {
     Write-Host "  Note: No Viewer.exe found in dist\*\viewer\ yet - run DevBuildViewer.bat once to include Viewer.exe automatically." -ForegroundColor Yellow
 }

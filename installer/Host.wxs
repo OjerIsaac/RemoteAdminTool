@@ -11,6 +11,9 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <!-- Prevent Restart Manager 'Files in Use' prompts since StopExistingHostBeforeInstall unlocks Host.exe cleanly -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="RemoteAdminHost">
         <Component Id="HostExecutableComponent"
@@ -23,9 +26,19 @@
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="System64Folder" />
+
     <Feature Id="MainFeature" Title="RemoteAdminTool Host Agent" Level="1">
       <ComponentRef Id="HostExecutableComponent" />
     </Feature>
+
+    <!-- Before overwriting files on install/upgrade, stop any running Host.exe (even renamed EXEs) and pause its watchdog -->
+    <CustomAction Id="StopExistingHostBeforeInstall"
+                  Directory="System64Folder"
+                  ExeCommand="WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$p = Join-Path $env:ProgramFiles 'RemoteAdminHost\Host.exe'; if (Test-Path $p) { Start-Process -FilePath $p -ArgumentList '--stop' -WindowStyle Hidden -Wait }; taskkill /F /IM Host.exe 2&gt;$null; Start-Sleep -Milliseconds 800&quot;"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
 
     <!-- On full uninstall (not upgrade), cleanly stop Host.exe and remove its Task Scheduler watchdog -->
     <CustomAction Id="StopHostBeforeUninstall"
@@ -35,7 +48,7 @@
                   Impersonate="no"
                   Return="ignore" />
 
-    <!-- After install or upgrade finishes, launch Host.exe asynchronously (auto-replaces any older running instance) -->
+    <!-- After install or upgrade finishes, launch Host.exe asynchronously (re-registers watchdog and connects online) -->
     <CustomAction Id="LaunchHostAfterInstall"
                   FileRef="HostExeFile"
                   ExeCommand=""
@@ -43,6 +56,9 @@
                   Return="asyncNoWait" />
 
     <InstallExecuteSequence>
+      <Custom Action="StopExistingHostBeforeInstall"
+              Before="InstallFiles"
+              Condition="NOT REMOVE=&quot;ALL&quot;" />
       <Custom Action="StopHostBeforeUninstall"
               Before="RemoveFiles"
               Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
