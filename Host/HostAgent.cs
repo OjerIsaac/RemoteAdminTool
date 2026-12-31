@@ -1704,6 +1704,9 @@ public sealed class HostAgent
                 ViewportWidth: width,
                 ViewportHeight: height,
                 Message: "Side-by-side Web Workspace is live (independent input active)."), ct);
+
+            // Start streaming ONLY after approval has been sent so RelayServer and Viewer accept every frame
+            await _webWorkspace.StartStreamingAsync(ct);
         }
         catch (Exception ex)
         {

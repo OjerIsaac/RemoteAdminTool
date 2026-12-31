@@ -1913,8 +1913,12 @@ public partial class MainWindow : Window
             if (!WebWsUrlBox.IsKeyboardFocusWithin && !string.IsNullOrWhiteSpace(app.CurrentUrl))
                 WebWsUrlBox.Text = app.CurrentUrl;
 
+            WebWsPlaceholderTitle.Text = "Connected - Loading Live Browser View...";
+            WebWsPlaceholderSubtitle.Text = $"Side-by-side browser approved ({_webWsViewportWidth}x{_webWsViewportHeight}). Receiving live viewport frames...";
+            WebWsFpsText.Text = $"{_webWsViewportWidth}x{_webWsViewportHeight} · Connecting...";
+
             SetWebWorkspaceControls(pending: false, active: true, inputEnabled: true,
-                statusText: $"Approved! Side-by-side Web Workspace is live ({_webWsViewportWidth}×{_webWsViewportHeight}) - click viewport to interact independently.");
+                statusText: $"Approved! Side-by-side Web Workspace is live ({_webWsViewportWidth}x{_webWsViewportHeight}) - click viewport to interact independently.");
         });
     }
 
@@ -2000,11 +2004,13 @@ public partial class MainWindow : Window
                 WebWsPlaceholderOverlay.Visibility = Visibility.Collapsed;
 
                 _webWsFramesInWindow++;
+                if (string.IsNullOrEmpty(WebWsFpsText.Text) || WebWsFpsText.Text.Contains("Connecting"))
+                    WebWsFpsText.Text = $"{vw}x{vh} · Live";
                 var elapsed = (DateTime.UtcNow - _webWsFpsWindowUtc).TotalSeconds;
                 if (elapsed >= 1.5)
                 {
                     var fps = _webWsFramesInWindow / elapsed;
-                    WebWsFpsText.Text = $"{vw}×{vh} · {fps:F1} fps";
+                    WebWsFpsText.Text = $"{vw}x{vh} · {fps:F1} fps";
                     _webWsFramesInWindow = 0;
                     _webWsFpsWindowUtc = DateTime.UtcNow;
                 }
@@ -2059,6 +2065,7 @@ public partial class MainWindow : Window
         _webWsActive = false;
         _webWsInputEnabled = true;
         WebWsPreviewImage.Source = null;
+        WebWsCursorDot.Visibility = Visibility.Collapsed;
         WebWsPlaceholderOverlay.Visibility = Visibility.Visible;
         WebWsPlaceholderTitle.Text = "Side-by-Side Web Workspace";
         WebWsPlaceholderSubtitle.Text = reason;
@@ -2100,7 +2107,16 @@ public partial class MainWindow : Window
 
     private void WebWsPreviewImage_MouseMove(object sender, MouseEventArgs e)
     {
-        if (_client is null || !TryMapWebWsPointer(e, out var x, out var y)) return;
+        if (_client is null || !TryMapWebWsPointer(e, out var x, out var y))
+        {
+            WebWsCursorDot.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var canvasPos = e.GetPosition(WebWsCursorCanvas);
+        Canvas.SetLeft(WebWsCursorDot, canvasPos.X - 5);
+        Canvas.SetTop(WebWsCursorDot, canvasPos.Y - 5);
+        WebWsCursorDot.Visibility = Visibility.Visible;
 
         var now = DateTime.UtcNow;
         if ((now - _webWsLastMouseMoveUtc).TotalMilliseconds < 40) return;
@@ -2113,6 +2129,11 @@ public partial class MainWindow : Window
             X: x,
             Y: y,
             Modifiers: GetCdpModifiers()));
+    }
+
+    private void WebWsPreviewImage_MouseLeave(object sender, MouseEventArgs e)
+    {
+        WebWsCursorDot.Visibility = Visibility.Collapsed;
     }
 
     private void WebWsPreviewImage_MouseDown(object sender, MouseButtonEventArgs e)

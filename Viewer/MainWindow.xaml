@@ -1555,15 +1555,23 @@
                         PreviewKeyDown="WebWsViewport_PreviewKeyDown"
                         PreviewKeyUp="WebWsViewport_PreviewKeyUp"
                         PreviewTextInput="WebWsViewport_PreviewTextInput">
-                    <Grid>
+                    <Grid x:Name="WebWsViewportGrid">
                         <Image x:Name="WebWsPreviewImage" Stretch="Uniform"
                                RenderOptions.BitmapScalingMode="HighQuality"
                                MouseMove="WebWsPreviewImage_MouseMove"
                                MouseDown="WebWsPreviewImage_MouseDown"
                                MouseUp="WebWsPreviewImage_MouseUp"
-                               MouseWheel="WebWsPreviewImage_MouseWheel"/>
+                               MouseWheel="WebWsPreviewImage_MouseWheel"
+                               MouseLeave="WebWsPreviewImage_MouseLeave"/>
+
+                        <Canvas x:Name="WebWsCursorCanvas" IsHitTestVisible="False">
+                            <Ellipse x:Name="WebWsCursorDot" Width="10" Height="10"
+                                     Fill="#89b4fa" Stroke="#1e1e2e" StrokeThickness="1.5"
+                                     Visibility="Collapsed"/>
+                        </Canvas>
 
                         <StackPanel x:Name="WebWsPlaceholderOverlay"
+                                    IsHitTestVisible="False"
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
                                     MaxWidth="520">
                             <TextBlock x:Name="WebWsPlaceholderTitle"

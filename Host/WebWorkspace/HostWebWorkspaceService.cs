@@ -1,10 +1,10 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using System.Windows.Forms;
@@ -17,13 +17,16 @@ namespace RemoteAdminTool.Host.WebWorkspace;
 /// controlled exclusively via loopback-only Chrome DevTools Protocol (CDP).
 ///
 /// Key guarantees:
-/// - 100% independent input: uses CDP Input.dispatchMouseEvent / Input.dispatchKeyEvent
+/// - 100% independent input: uses CDP Input.dispatchMouseEvent / Input.dispatchKeyEvent / Input.insertText
 ///   (never calls Win32 SendInput - the Host user's mouse cursor &amp; keyboard focus are untouched).
 /// - Visible side-by-side: launches in a normal visible app window on the right half of the screen
 ///   so the local Host user sees everything live and can close the window (X) anytime to end access.
 /// - Isolated profile: uses a dedicated profile folder under %LocalAppData%\RemoteAdminTool\WebWorkspaceProfile
 ///   and NEVER touches or reads the Host user's personal browser profile, cookies, or passwords.
 /// - Loopback-only: binds DevTools strictly to 127.0.0.1 on an ephemeral port.
+/// - Obfuscar-safe: uses explicit Dictionary payloads instead of anonymous types for all CDP JSON.
+/// - Reliable live streaming: combines Page.startScreencast with an immediate &amp; adaptive
+///   Page.captureScreenshot fallback pump so static pages and all GPU/Edge versions render reliably.
 /// </summary>
 public sealed class HostWebWorkspaceService : IDisposable
 {
@@ -34,7 +37,6 @@ public sealed class HostWebWorkspaceService : IDisposable
         (function() {
             if (window.__ratWsGuard) return;
             window.__ratWsGuard = true;
-            const origOpen = window.open;
             window.open = function(url) {
                 try {
                     if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
@@ -58,6 +60,8 @@ public sealed class HostWebWorkspaceService : IDisposable
 
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _cdpSendLock = new(1, 1);
+    private readonly ConcurrentDictionary<int, byte> _screenshotCmdIds = new();
+    private readonly ConcurrentDictionary<int, byte> _metricsCmdIds = new();
 
     private Guid _activeWorkspaceId = Guid.Empty;
     private string _activeOperatorId = "";
@@ -72,6 +76,9 @@ public sealed class HostWebWorkspaceService : IDisposable
     private volatile bool _inputEnabled = true;
     private int _mouseButtonsMask;
     private int _cdpCommandId;
+    private long _lastScreencastFrameTicks;
+    private long _lastActivityTicks;
+    private int _screenshotInFlight;
 
     private Process? _browserProcess;
     private ClientWebSocket? _cdpWs;
@@ -116,8 +123,9 @@ public sealed class HostWebWorkspaceService : IDisposable
     }
 
     /// <summary>
-    /// Launches the visible side-by-side browser window, attaches CDP over 127.0.0.1,
-    /// and starts hardware-accelerated screencast streaming.
+    /// Phase 1: Launches the visible side-by-side browser window and connects CDP over 127.0.0.1.
+    /// Does NOT start sending video frames yet so HostAgent can send WebWorkspaceApproval first
+    /// (eliminating the race where RelayServer/Viewer dropped early frames).
     /// </summary>
     public async Task<(bool Success, string? Error, int Width, int Height)> StartAsync(
         Guid workspaceId,
@@ -186,6 +194,9 @@ public sealed class HostWebWorkspaceService : IDisposable
                 FullMode = BoundedChannelFullMode.DropOldest
             });
 
+            _screenshotCmdIds.Clear();
+            _metricsCmdIds.Clear();
+
             lock (_stateLock)
             {
                 _activeWorkspaceId = workspaceId;
@@ -200,6 +211,9 @@ public sealed class HostWebWorkspaceService : IDisposable
                 _inputEnabled = true;
                 _mouseButtonsMask = 0;
                 _cdpCommandId = 0;
+                Interlocked.Exchange(ref _lastScreencastFrameTicks, 0);
+                Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+                Interlocked.Exchange(ref _screenshotInFlight, 0);
                 _browserProcess = proc;
                 _cdpWs = ws;
                 _sessionCts = sessionCts;
@@ -223,18 +237,19 @@ public sealed class HostWebWorkspaceService : IDisposable
             _ = Task.Run(() => FrameSenderLoopAsync(frameChannel.Reader, sendFrameAsync, sessionCts.Token));
             _ = Task.Run(() => MonitorSessionExpiryAsync(workspaceId, sessionCts.Token));
 
-            // Enable Page domain, harden downloads/popups, and start hardware-accelerated screencast
+            // Enable Page domain + harden downloads/popups before approval returns
             await SendCdpCommandAsync("Page.enable", null, sessionCts.Token);
-            await SendCdpCommandAsync("Page.setDownloadBehavior", new { behavior = "deny" }, sessionCts.Token);
-            await SendCdpCommandAsync("Page.addScriptToEvaluateOnNewDocument", new { source = SameWindowPopupScript }, sessionCts.Token);
-            await SendCdpCommandAsync("Runtime.evaluate", new { expression = SameWindowPopupScript }, sessionCts.Token);
-            await SendCdpCommandAsync("Page.startScreencast", new
+            await SendCdpCommandAsync("Page.setDownloadBehavior", new Dictionary<string, object?>
             {
-                format = "jpeg",
-                quality = 65,
-                maxWidth = 1280,
-                maxHeight = 900,
-                everyNthFrame = 1
+                ["behavior"] = "deny"
+            }, sessionCts.Token);
+            await SendCdpCommandAsync("Page.addScriptToEvaluateOnNewDocument", new Dictionary<string, object?>
+            {
+                ["source"] = SameWindowPopupScript
+            }, sessionCts.Token);
+            await SendCdpCommandAsync("Runtime.evaluate", new Dictionary<string, object?>
+            {
+                ["expression"] = SameWindowPopupScript
             }, sessionCts.Token);
 
             RaiseStateChanged();
@@ -246,6 +261,33 @@ public sealed class HostWebWorkspaceService : IDisposable
             if (proc is not null) TryKillProcess(proc);
             return (false, $"Failed to start Web Workspace: {ex.Message}", 0, 0);
         }
+    }
+
+    /// <summary>
+    /// Phase 2: Called right AFTER HostAgent has transmitted WebWorkspaceApproval so RelayServer
+    /// and Viewer are ready to receive every frame. Starts Page.startScreencast plus an immediate
+    /// and adaptive Page.captureScreenshot fallback pump.
+    /// </summary>
+    public async Task StartStreamingAsync(CancellationToken ct)
+    {
+        var sessionCts = _sessionCts;
+        var workspaceId = _activeWorkspaceId;
+        if (!_isActive || sessionCts is null || workspaceId == Guid.Empty) return;
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, sessionCts.Token);
+
+        await RequestLayoutMetricsAsync(linked.Token);
+        await SendCdpCommandAsync("Page.startScreencast", new Dictionary<string, object?>
+        {
+            ["format"] = "jpeg",
+            ["quality"] = 65,
+            ["maxWidth"] = 1280,
+            ["maxHeight"] = 900,
+            ["everyNthFrame"] = 1
+        }, linked.Token);
+
+        // Immediately push an initial screenshot + start adaptive fallback pump
+        _ = Task.Run(() => ScreenshotFallbackLoopAsync(workspaceId, sessionCts.Token));
     }
 
     public void ToggleInputEnabled()
@@ -263,6 +305,8 @@ public sealed class HostWebWorkspaceService : IDisposable
         if (!_isActive || !_inputEnabled) return;
         if (!Guid.TryParse(input.WorkspaceId, out var wid) || wid != _activeWorkspaceId) return;
 
+        Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+
         try
         {
             double scale = _pageScaleFactor > 0.01 ? _pageScaleFactor : 1.0;
@@ -272,13 +316,13 @@ public sealed class HostWebWorkspaceService : IDisposable
             switch (input.Kind)
             {
                 case WebWorkspaceInputKind.MouseMove:
-                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new
+                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new Dictionary<string, object?>
                     {
-                        type = "mouseMoved",
-                        x = cx,
-                        y = cy,
-                        modifiers = input.Modifiers,
-                        buttons = _mouseButtonsMask
+                        ["type"] = "mouseMoved",
+                        ["x"] = cx,
+                        ["y"] = cy,
+                        ["modifiers"] = input.Modifiers,
+                        ["buttons"] = _mouseButtonsMask
                     }, ct);
                     break;
 
@@ -286,15 +330,15 @@ public sealed class HostWebWorkspaceService : IDisposable
                 {
                     var btnName = MapMouseButton(input.Button, out int bit);
                     _mouseButtonsMask |= bit;
-                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new
+                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new Dictionary<string, object?>
                     {
-                        type = "mousePressed",
-                        x = cx,
-                        y = cy,
-                        button = btnName,
-                        buttons = _mouseButtonsMask,
-                        clickCount = Math.Clamp(input.ClickCount, 1, 3),
-                        modifiers = input.Modifiers
+                        ["type"] = "mousePressed",
+                        ["x"] = cx,
+                        ["y"] = cy,
+                        ["button"] = btnName,
+                        ["buttons"] = _mouseButtonsMask,
+                        ["clickCount"] = Math.Clamp(input.ClickCount, 1, 3),
+                        ["modifiers"] = input.Modifiers
                     }, ct);
                     break;
                 }
@@ -303,52 +347,52 @@ public sealed class HostWebWorkspaceService : IDisposable
                 {
                     var btnName = MapMouseButton(input.Button, out int bit);
                     _mouseButtonsMask &= ~bit;
-                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new
+                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new Dictionary<string, object?>
                     {
-                        type = "mouseReleased",
-                        x = cx,
-                        y = cy,
-                        button = btnName,
-                        buttons = _mouseButtonsMask,
-                        clickCount = 1,
-                        modifiers = input.Modifiers
+                        ["type"] = "mouseReleased",
+                        ["x"] = cx,
+                        ["y"] = cy,
+                        ["button"] = btnName,
+                        ["buttons"] = _mouseButtonsMask,
+                        ["clickCount"] = 1,
+                        ["modifiers"] = input.Modifiers
                     }, ct);
                     break;
                 }
 
                 case WebWorkspaceInputKind.MouseWheel:
-                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new
+                    await SendCdpCommandAsync("Input.dispatchMouseEvent", new Dictionary<string, object?>
                     {
-                        type = "mouseWheel",
-                        x = cx,
-                        y = cy,
-                        deltaX = input.DeltaX,
-                        deltaY = input.DeltaY,
-                        modifiers = input.Modifiers
+                        ["type"] = "mouseWheel",
+                        ["x"] = cx,
+                        ["y"] = cy,
+                        ["deltaX"] = input.DeltaX,
+                        ["deltaY"] = input.DeltaY,
+                        ["modifiers"] = input.Modifiers
                     }, ct);
                     break;
 
                 case WebWorkspaceInputKind.KeyDown:
-                    await SendCdpCommandAsync("Input.dispatchKeyEvent", new
+                    await SendCdpCommandAsync("Input.dispatchKeyEvent", new Dictionary<string, object?>
                     {
-                        type = "rawKeyDown",
-                        windowsVirtualKeyCode = input.VirtualKeyCode,
-                        nativeVirtualKeyCode = input.VirtualKeyCode,
-                        key = string.IsNullOrEmpty(input.Key) ? "" : input.Key,
-                        code = string.IsNullOrEmpty(input.Code) ? "" : input.Code,
-                        modifiers = input.Modifiers
+                        ["type"] = "rawKeyDown",
+                        ["windowsVirtualKeyCode"] = input.VirtualKeyCode,
+                        ["nativeVirtualKeyCode"] = input.VirtualKeyCode,
+                        ["key"] = string.IsNullOrEmpty(input.Key) ? "" : input.Key,
+                        ["code"] = string.IsNullOrEmpty(input.Code) ? "" : input.Code,
+                        ["modifiers"] = input.Modifiers
                     }, ct);
 
                     // Enter key submits forms/newlines cleanly when accompanied by a char event
                     if (input.VirtualKeyCode == 13)
                     {
-                        await SendCdpCommandAsync("Input.dispatchKeyEvent", new
+                        await SendCdpCommandAsync("Input.dispatchKeyEvent", new Dictionary<string, object?>
                         {
-                            type = "char",
-                            text = "\r",
-                            unmodifiedText = "\r",
-                            windowsVirtualKeyCode = 13,
-                            modifiers = input.Modifiers
+                            ["type"] = "char",
+                            ["text"] = "\r",
+                            ["unmodifiedText"] = "\r",
+                            ["windowsVirtualKeyCode"] = 13,
+                            ["modifiers"] = input.Modifiers
                         }, ct);
                     }
                     break;
@@ -357,22 +401,22 @@ public sealed class HostWebWorkspaceService : IDisposable
                     if (!string.IsNullOrEmpty(input.Text))
                     {
                         // Input.insertText is cleaner & more reliable across React/Slack/Google Docs editors
-                        await SendCdpCommandAsync("Input.insertText", new
+                        await SendCdpCommandAsync("Input.insertText", new Dictionary<string, object?>
                         {
-                            text = input.Text
+                            ["text"] = input.Text
                         }, ct);
                     }
                     break;
 
                 case WebWorkspaceInputKind.KeyUp:
-                    await SendCdpCommandAsync("Input.dispatchKeyEvent", new
+                    await SendCdpCommandAsync("Input.dispatchKeyEvent", new Dictionary<string, object?>
                     {
-                        type = "keyUp",
-                        windowsVirtualKeyCode = input.VirtualKeyCode,
-                        nativeVirtualKeyCode = input.VirtualKeyCode,
-                        key = string.IsNullOrEmpty(input.Key) ? "" : input.Key,
-                        code = string.IsNullOrEmpty(input.Code) ? "" : input.Code,
-                        modifiers = input.Modifiers
+                        ["type"] = "keyUp",
+                        ["windowsVirtualKeyCode"] = input.VirtualKeyCode,
+                        ["nativeVirtualKeyCode"] = input.VirtualKeyCode,
+                        ["key"] = string.IsNullOrEmpty(input.Key) ? "" : input.Key,
+                        ["code"] = string.IsNullOrEmpty(input.Code) ? "" : input.Code,
+                        ["modifiers"] = input.Modifiers
                     }, ct);
                     break;
             }
@@ -392,6 +436,8 @@ public sealed class HostWebWorkspaceService : IDisposable
         if (!_inputEnabled && cmd.Kind != WebWorkspaceCommandKind.Reload)
             return;
 
+        Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+
         try
         {
             switch (cmd.Kind)
@@ -406,28 +452,41 @@ public sealed class HostWebWorkspaceService : IDisposable
                     }
                     _currentUrl = safeUrl;
                     RaiseStateChanged();
-                    await SendCdpCommandAsync("Page.navigate", new { url = safeUrl }, ct);
+                    await SendCdpCommandAsync("Page.navigate", new Dictionary<string, object?>
+                    {
+                        ["url"] = safeUrl
+                    }, ct);
                     break;
                 }
 
                 case WebWorkspaceCommandKind.Back:
-                    await SendCdpCommandAsync("Runtime.evaluate", new { expression = "window.history.back()" }, ct);
+                    await SendCdpCommandAsync("Runtime.evaluate", new Dictionary<string, object?>
+                    {
+                        ["expression"] = "window.history.back()"
+                    }, ct);
                     break;
 
                 case WebWorkspaceCommandKind.Forward:
-                    await SendCdpCommandAsync("Runtime.evaluate", new { expression = "window.history.forward()" }, ct);
+                    await SendCdpCommandAsync("Runtime.evaluate", new Dictionary<string, object?>
+                    {
+                        ["expression"] = "window.history.forward()"
+                    }, ct);
                     break;
 
                 case WebWorkspaceCommandKind.Reload:
-                    await SendCdpCommandAsync("Page.reload", new { ignoreCache = false }, ct);
+                    await SendCdpCommandAsync("Page.reload", new Dictionary<string, object?>
+                    {
+                        ["ignoreCache"] = false
+                    }, ct);
+                    await RequestScreenshotAsync(ct);
                     break;
 
                 case WebWorkspaceCommandKind.ClearProfile:
                     await SendCdpCommandAsync("Network.clearBrowserCookies", null, ct);
-                    await SendCdpCommandAsync("Storage.clearDataForOrigin", new
+                    await SendCdpCommandAsync("Storage.clearDataForOrigin", new Dictionary<string, object?>
                     {
-                        origin = "*",
-                        storageTypes = "all"
+                        ["origin"] = "*",
+                        ["storageTypes"] = "all"
                     }, ct);
                     await SendCurrentStatusAsync("Workspace cookies & site data cleared.");
                     break;
@@ -472,6 +531,10 @@ public sealed class HostWebWorkspaceService : IDisposable
             _onEnded = null;
         }
 
+        _screenshotCmdIds.Clear();
+        _metricsCmdIds.Clear();
+        Interlocked.Exchange(ref _screenshotInFlight, 0);
+
         try { cts?.Cancel(); } catch { }
         try { channel?.Writer.TryComplete(); } catch { }
 
@@ -511,6 +574,83 @@ public sealed class HostWebWorkspaceService : IDisposable
     {
         if (!_isActive || _activeWorkspaceId != workspaceId) return;
         await StopAsync(reason, revokedByHost: true, notifyEnded: true);
+    }
+
+    /// <summary>
+    /// Guarantees the Viewer always receives crisp live frames even on completely static pages
+    /// or GPU/Edge builds where Page.startScreencast pauses between paints:
+    /// - Pushes immediate initial captures at launch (0ms, 400ms, 1000ms).
+    /// - While Page.startScreencast is actively flowing, stays silent (zero wasted bandwidth).
+    /// - Whenever Page.startScreencast has not emitted a frame recently, grabs a JPEG via Page.captureScreenshot.
+    /// </summary>
+    private async Task ScreenshotFallbackLoopAsync(Guid workspaceId, CancellationToken ct)
+    {
+        try
+        {
+            // Immediate startup captures so Viewer renders the page right away
+            await RequestScreenshotAsync(ct);
+            await Task.Delay(350, ct);
+            if (_isActive && _activeWorkspaceId == workspaceId)
+            {
+                await RequestLayoutMetricsAsync(ct);
+                await RequestScreenshotAsync(ct);
+            }
+
+            while (!ct.IsCancellationRequested && _isActive && _activeWorkspaceId == workspaceId)
+            {
+                var nowTicks = DateTime.UtcNow.Ticks;
+                var lastScreencastTicks = Interlocked.Read(ref _lastScreencastFrameTicks);
+                var lastActivityTicks = Interlocked.Read(ref _lastActivityTicks);
+
+                var msSinceScreencast = lastScreencastTicks == 0
+                    ? double.MaxValue
+                    : TimeSpan.FromTicks(nowTicks - lastScreencastTicks).TotalMilliseconds;
+                var msSinceActivity = TimeSpan.FromTicks(nowTicks - lastActivityTicks).TotalMilliseconds;
+
+                // If screencast is actively flowing (< 450 ms old), no fallback capture needed
+                if (msSinceScreencast > 450)
+                {
+                    await RequestLayoutMetricsAsync(ct);
+                    await RequestScreenshotAsync(ct);
+                }
+
+                // Faster polling (~180 ms -> ~5-6 FPS) right after Viewer input/navigation if screencast is idle;
+                // gentle 900 ms refresh when completely idle.
+                int delayMs = (msSinceScreencast > 450 && msSinceActivity < 3000) ? 180 : 900;
+                await Task.Delay(delayMs, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[WebWorkspace] Fallback screenshot loop ended: {ex.Message}");
+        }
+    }
+
+    private async Task RequestLayoutMetricsAsync(CancellationToken ct)
+    {
+        if (!_isActive) return;
+        int id = await SendCdpCommandAsync("Page.getLayoutMetrics", null, ct);
+        if (id > 0)
+            _metricsCmdIds[id] = 1;
+    }
+
+    private async Task RequestScreenshotAsync(CancellationToken ct)
+    {
+        if (!_isActive) return;
+        if (Interlocked.CompareExchange(ref _screenshotInFlight, 1, 0) != 0)
+            return;
+
+        int id = await SendCdpCommandAsync("Page.captureScreenshot", new Dictionary<string, object?>
+        {
+            ["format"] = "jpeg",
+            ["quality"] = 70
+        }, ct);
+
+        if (id > 0)
+            _screenshotCmdIds[id] = 1;
+        else
+            Interlocked.Exchange(ref _screenshotInFlight, 0);
     }
 
     private async Task CdpReceiveLoopAsync(Guid workspaceId, ClientWebSocket ws, CancellationToken ct)
@@ -560,6 +700,50 @@ public sealed class HostWebWorkspaceService : IDisposable
         {
             using var doc = JsonDocument.Parse(utf8Json.ToArray());
             var root = doc.RootElement;
+
+            // 1. Handle CDP command responses (Page.captureScreenshot, Page.getLayoutMetrics, or errors)
+            if (root.TryGetProperty("id", out var idProp) && idProp.TryGetInt32(out int respId))
+            {
+                bool wasShot = _screenshotCmdIds.TryRemove(respId, out _);
+                bool wasMetrics = _metricsCmdIds.TryRemove(respId, out _);
+                if (wasShot)
+                    Interlocked.Exchange(ref _screenshotInFlight, 0);
+
+                if (root.TryGetProperty("error", out var errObj))
+                {
+                    var errMsg = errObj.TryGetProperty("message", out var em) ? em.GetString() : errObj.ToString();
+                    Console.WriteLine($"[WebWorkspace] CDP error (id={respId}): {errMsg}");
+                    return;
+                }
+
+                if (wasShot && root.TryGetProperty("result", out var shotRes) &&
+                    shotRes.TryGetProperty("data", out var shotData))
+                {
+                    var b64 = shotData.GetString();
+                    if (!string.IsNullOrEmpty(b64))
+                    {
+                        var jpegBytes = Convert.FromBase64String(b64);
+                        var packed = WebWorkspaceFrameCodec.Pack(workspaceId, _viewportWidth, _viewportHeight, jpegBytes);
+                        _frameChannel?.Writer.TryWrite(packed);
+                    }
+                }
+                else if (wasMetrics && root.TryGetProperty("result", out var metRes))
+                {
+                    if (metRes.TryGetProperty("cssVisualViewport", out var vv) ||
+                        metRes.TryGetProperty("visualViewport", out vv))
+                    {
+                        if (vv.TryGetProperty("clientWidth", out var cw) && cw.TryGetDouble(out var cwVal) && cwVal > 50)
+                            _viewportWidth = (int)Math.Round(cwVal);
+                        if (vv.TryGetProperty("clientHeight", out var ch) && ch.TryGetDouble(out var chVal) && chVal > 50)
+                            _viewportHeight = (int)Math.Round(chVal);
+                        if (vv.TryGetProperty("scale", out var sc) && sc.TryGetDouble(out var scVal) && scVal > 0.01)
+                            _pageScaleFactor = scVal;
+                    }
+                }
+                return;
+            }
+
+            // 2. Handle CDP events (Page.screencastFrame, Page.frameNavigated, Page.navigatedWithinDocument)
             if (!root.TryGetProperty("method", out var methodProp))
                 return;
 
@@ -569,7 +753,10 @@ public sealed class HostWebWorkspaceService : IDisposable
                 int sessionId = p.TryGetProperty("sessionId", out var sidProp) ? sidProp.GetInt32() : 0;
 
                 // Acknowledge immediately so Chromium keeps delivering frames with natural backpressure
-                _ = SendCdpCommandAsync("Page.screencastFrameAck", new { sessionId }, ct);
+                _ = SendCdpCommandAsync("Page.screencastFrameAck", new Dictionary<string, object?>
+                {
+                    ["sessionId"] = sessionId
+                }, ct);
 
                 if (!p.TryGetProperty("data", out var dataProp))
                     return;
@@ -594,6 +781,7 @@ public sealed class HostWebWorkspaceService : IDisposable
 
                 _viewportWidth = vw;
                 _viewportHeight = vh;
+                Interlocked.Exchange(ref _lastScreencastFrameTicks, DateTime.UtcNow.Ticks);
 
                 var jpegBytes = Convert.FromBase64String(b64);
                 var packed = WebWorkspaceFrameCodec.Pack(workspaceId, vw, vh, jpegBytes);
@@ -609,6 +797,7 @@ public sealed class HostWebWorkspaceService : IDisposable
                     if (!string.IsNullOrWhiteSpace(url))
                     {
                         _currentUrl = url;
+                        Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
                         RaiseStateChanged();
                         _ = SendCurrentStatusAsync(null);
                     }
@@ -620,6 +809,7 @@ public sealed class HostWebWorkspaceService : IDisposable
                 if (!string.IsNullOrWhiteSpace(url))
                 {
                     _currentUrl = url;
+                    Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
                     RaiseStateChanged();
                     _ = SendCurrentStatusAsync(null);
                 }
@@ -650,21 +840,31 @@ public sealed class HostWebWorkspaceService : IDisposable
         }
     }
 
-    private async Task SendCdpCommandAsync(string method, object? parameters, CancellationToken ct)
+    private async Task<int> SendCdpCommandAsync(string method, Dictionary<string, object?>? parameters, CancellationToken ct)
     {
         var ws = _cdpWs;
-        if (ws is null || ws.State != WebSocketState.Open) return;
+        if (ws is null || ws.State != WebSocketState.Open) return 0;
 
         int id = Interlocked.Increment(ref _cdpCommandId);
-        byte[] payload = parameters is null
-            ? JsonSerializer.SerializeToUtf8Bytes(new { id, method })
-            : JsonSerializer.SerializeToUtf8Bytes(new { id, method, @params = parameters });
+        var envelope = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["method"] = method
+        };
+        if (parameters is not null)
+            envelope["params"] = parameters;
+
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(envelope);
 
         await _cdpSendLock.WaitAsync(ct);
         try
         {
             if (ws.State == WebSocketState.Open)
+            {
                 await ws.SendAsync(payload, WebSocketMessageType.Text, true, ct);
+                return id;
+            }
+            return 0;
         }
         finally
         {
@@ -722,6 +922,7 @@ public sealed class HostWebWorkspaceService : IDisposable
             $"--user-data-dir=\"{profileDir}\"",
             $"--remote-debugging-port={debugPort}",
             "--remote-debugging-address=127.0.0.1",
+            "--remote-allow-origins=*",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
