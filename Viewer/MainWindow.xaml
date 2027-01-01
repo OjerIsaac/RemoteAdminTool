@@ -255,8 +255,25 @@
                                 Padding="6,2" Margin="0"/>
                     </DockPanel>
 
-                    <!-- Search + Super Admin tenant/visibility filter -->
+                    <!-- Search + Sub-Admin seat quota banner + Super Admin tenant/visibility filter -->
                     <StackPanel DockPanel.Dock="Top" Margin="10,0,10,6">
+                        <Border x:Name="SubAdminSeatQuotaBanner"
+                                Visibility="Collapsed"
+                                Background="#1e293b" BorderBrush="#313244" BorderThickness="1"
+                                CornerRadius="6" Padding="8,6" Margin="0,0,0,6">
+                            <StackPanel>
+                                <TextBlock x:Name="SubAdminSeatQuotaTitle"
+                                           Text="Seats: 0 / 0"
+                                           Foreground="#89b4fa" FontSize="11" FontWeight="SemiBold"
+                                           TextWrapping="Wrap"/>
+                                <TextBlock x:Name="SubAdminSeatQuotaHint"
+                                           Text=""
+                                           Foreground="#f9e2af" FontSize="10"
+                                           TextWrapping="Wrap" Margin="0,2,0,0"
+                                           Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+
                         <Grid Margin="0,0,0,4">
                             <TextBox x:Name="NodeSearchBox"
                                      Background="#313244" Foreground="#cdd6f4" BorderBrush="#45475a"

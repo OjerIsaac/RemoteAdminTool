@@ -114,23 +114,42 @@ public sealed class ConnectionHub
                                    && h.MachineId == register.MachineId, ct);
 
         bool hiddenFromSubAdmin = false;
+        bool pendingSeatUpgrade = false;
+        bool seatQuotaChanged = false;
+        const int MaxPendingOverLimitPerTenant = 25;
 
         if (knownHost is null)
         {
-            // New machine - check seat limit before allowing it
+            // New machine - count ONLY active seats currently under the Sub-Admin
+            // (nodes taken over by Super Admin do not consume Sub-Admin seats)
             if (tenant.MaxHosts > 0)
             {
-                var currentCount = await db.RegisteredHosts
-                    .CountAsync(h => h.TenantId == tenant.TenantId && h.IsAllowed, ct);
+                var currentActiveCount = await db.RegisteredHosts
+                    .CountAsync(h => h.TenantId == tenant.TenantId
+                                  && h.IsAllowed
+                                  && !h.HiddenFromSubAdmin
+                                  && !h.PendingSeatUpgrade, ct);
 
-                if (currentCount >= tenant.MaxHosts)
+                if (currentActiveCount >= tenant.MaxHosts)
                 {
-                    var reject = new HostRegisterAckMessage(false,
-                        $"Seat limit reached ({tenant.MaxHosts} hosts). Contact your admin.");
-                    await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
-                        JsonSerializer.SerializeToUtf8Bytes(reject), ct);
-                    await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Seat limit reached", ct);
-                    return;
+                    var pendingCount = await db.RegisteredHosts
+                        .CountAsync(h => h.TenantId == tenant.TenantId
+                                      && h.IsAllowed
+                                      && h.PendingSeatUpgrade, ct);
+
+                    if (pendingCount >= MaxPendingOverLimitPerTenant)
+                    {
+                        var reject = new HostRegisterAckMessage(false,
+                            $"Seat limit reached ({tenant.MaxHosts} hosts) and holding queue is full. Contact your admin to upgrade.");
+                        await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
+                            JsonSerializer.SerializeToUtf8Bytes(reject), ct);
+                        await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Seat limit reached", ct);
+                        return;
+                    }
+
+                    // Register-and-Hold: visible to Super Admin as Over Seat Limit, hidden from Sub-Admin until upgraded
+                    hiddenFromSubAdmin = true;
+                    pendingSeatUpgrade = true;
                 }
             }
 
@@ -144,10 +163,14 @@ public sealed class ConnectionHub
                 FirstSeenAt        = DateTime.UtcNow,
                 LastSeenAt         = DateTime.UtcNow,
                 IsAllowed          = true,
-                HiddenFromSubAdmin = false
+                HiddenFromSubAdmin = hiddenFromSubAdmin,
+                PendingSeatUpgrade = pendingSeatUpgrade
             });
             await db.SaveChangesAsync(ct);
-            Console.WriteLine($"[Hub] New machine registered: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
+            seatQuotaChanged = true;
+            Console.WriteLine(pendingSeatUpgrade
+                ? $"[Hub] Over-limit host held (PendingSeatUpgrade): {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}"
+                : $"[Hub] New machine registered: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
         }
         else
         {
@@ -161,7 +184,31 @@ public sealed class ConnectionHub
                 return;
             }
 
+            // Self-healing promotion: if this machine was waiting over-limit and a seat is now open, promote it
+            if (knownHost.PendingSeatUpgrade)
+            {
+                bool canPromote = tenant.MaxHosts == 0;
+                if (!canPromote)
+                {
+                    var currentActiveCount = await db.RegisteredHosts
+                        .CountAsync(h => h.TenantId == tenant.TenantId
+                                      && h.IsAllowed
+                                      && !h.HiddenFromSubAdmin
+                                      && !h.PendingSeatUpgrade, ct);
+                    canPromote = currentActiveCount < tenant.MaxHosts;
+                }
+
+                if (canPromote)
+                {
+                    knownHost.PendingSeatUpgrade = false;
+                    knownHost.HiddenFromSubAdmin = false;
+                    seatQuotaChanged = true;
+                    Console.WriteLine($"[Hub] Auto-promoted waiting host on reconnect: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
+                }
+            }
+
             hiddenFromSubAdmin = knownHost.HiddenFromSubAdmin;
+            pendingSeatUpgrade = knownHost.PendingSeatUpgrade;
 
             // Update last seen & OS version
             knownHost.LastSeenAt  = DateTime.UtcNow;
@@ -178,6 +225,7 @@ public sealed class ConnectionHub
             OsVersion = register.OsVersion,
             TenantId = tenant.TenantId,
             HiddenFromSubAdmin = hiddenFromSubAdmin,
+            PendingSeatUpgrade = pendingSeatUpgrade,
             WebSocket = ws,
             Stream = stream,
             ConnectedAt = DateTime.UtcNow
@@ -194,6 +242,15 @@ public sealed class ConnectionHub
             JsonSerializer.SerializeToUtf8Bytes(ack), ct);
 
         await NotifyAdminHostOnlineAsync(host, tenant, ct);
+        if (seatQuotaChanged)
+        {
+            await PushSeatQuotaToSubAdminAsync(tenant.TenantId, ct);
+            if (_admins.TryGetValue(SuperAdminKey, out var sa) && sa.WebSocket.State == WebSocketState.Open)
+            {
+                try { await SendTenantListAsync(sa, ct); }
+                catch { /* best effort */ }
+            }
+        }
 
         try
         {
@@ -410,7 +467,16 @@ public sealed class ConnectionHub
                 case MessageType.UpdateTenantMaxHosts when admin.IsSuperAdmin:
                     var updateLimit = JsonSerializer.Deserialize<UpdateTenantMaxHostsMessage>(payload);
                     await _tenantStore.UpdateMaxHostsAsync(updateLimit.TenantId, updateLimit.MaxHosts);
+                    var promotedOnUpgrade = await PromotePendingHostsAsync(updateLimit.TenantId, ct);
                     await SendTenantListAsync(admin, ct);
+                    if (promotedOnUpgrade > 0)
+                        await SendHostListAsync(admin, ct);
+                    if (_admins.TryGetValue(updateLimit.TenantId, out var upgradedSub) &&
+                        upgradedSub.WebSocket.State == WebSocketState.Open)
+                    {
+                        try { await SendHostListAsync(upgradedSub, ct); }
+                        catch { /* best effort */ }
+                    }
                     break;
 
                 case MessageType.SetHostVisibility when admin.IsSuperAdmin:
@@ -565,7 +631,8 @@ public sealed class ConnectionHub
                 isOnline ? live!.LastHeartbeat : reg.LastSeenAt,
                 reg.TenantId,
                 tenantName,
-                reg.HiddenFromSubAdmin
+                reg.HiddenFromSubAdmin,
+                reg.PendingSeatUpgrade
             );
         }
 
@@ -581,7 +648,7 @@ public sealed class ConnectionHub
             var tenantName = tenantNames.GetValueOrDefault(tId, tId);
             foreach (var h in pool.Values)
             {
-                if (!admin.IsSuperAdmin && h.HiddenFromSubAdmin)
+                if (!admin.IsSuperAdmin && (h.HiddenFromSubAdmin || h.PendingSeatUpgrade))
                     continue;
                 merged[(tId, h.MachineId)] = ToHostInfo(h, tenantName);
             }
@@ -595,12 +662,102 @@ public sealed class ConnectionHub
         var list = new HostListMessage(hosts);
         await MessageFraming.WriteFrameAsync(admin.Stream, MessageType.HostList,
             JsonSerializer.SerializeToUtf8Bytes(list), ct);
+
+        if (!admin.IsSuperAdmin)
+            await SendSeatQuotaToAdminAsync(admin, ct);
     }
 
     private static HostInfoMessage ToHostInfo(ConnectedHost h, string tenantName) => new(
         h.MachineId, h.MachineName, h.OsVersion,
         h.WebSocket.State == WebSocketState.Open,
-        h.LastHeartbeat, h.TenantId, tenantName, h.HiddenFromSubAdmin);
+        h.LastHeartbeat, h.TenantId, tenantName, h.HiddenFromSubAdmin, h.PendingSeatUpgrade);
+
+    private async Task SendSeatQuotaToAdminAsync(ConnectedAdmin subAdmin, CancellationToken ct)
+    {
+        if (subAdmin.IsSuperAdmin || subAdmin.WebSocket.State != WebSocketState.Open) return;
+
+        var tenants = await _tenantStore.GetAllAsync();
+        var tenant = tenants.FirstOrDefault(t => t.TenantId == subAdmin.TenantId);
+        if (tenant is null) return;
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var usedSeats = await db.RegisteredHosts
+            .AsNoTracking()
+            .CountAsync(h => h.TenantId == subAdmin.TenantId
+                          && h.IsAllowed
+                          && !h.HiddenFromSubAdmin
+                          && !h.PendingSeatUpgrade, ct);
+        var pendingSeats = await db.RegisteredHosts
+            .AsNoTracking()
+            .CountAsync(h => h.TenantId == subAdmin.TenantId
+                          && h.IsAllowed
+                          && h.PendingSeatUpgrade, ct);
+
+        var quota = new TenantSeatQuotaMessage(usedSeats, tenant.MaxHosts, pendingSeats);
+        try
+        {
+            await MessageFraming.WriteFrameAsync(subAdmin.Stream, MessageType.TenantSeatQuota,
+                JsonSerializer.SerializeToUtf8Bytes(quota), ct);
+        }
+        catch { /* best effort */ }
+    }
+
+    private async Task PushSeatQuotaToSubAdminAsync(string tenantId, CancellationToken ct)
+    {
+        if (_admins.TryGetValue(tenantId, out var subAdmin) && subAdmin.WebSocket.State == WebSocketState.Open)
+            await SendSeatQuotaToAdminAsync(subAdmin, ct);
+    }
+
+    /// <summary>
+    /// Automatically promotes oldest waiting PendingSeatUpgrade machines into active Sub-Admin seats
+    /// whenever MaxHosts is raised or a Super Admin takeover frees up a seat.
+    /// </summary>
+    private async Task<int> PromotePendingHostsAsync(string tenantId, CancellationToken ct)
+    {
+        var tenants = await _tenantStore.GetAllAsync();
+        var tenant = tenants.FirstOrDefault(t => t.TenantId == tenantId);
+        if (tenant is null) return 0;
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        int activeCount = await db.RegisteredHosts
+            .CountAsync(h => h.TenantId == tenantId
+                          && h.IsAllowed
+                          && !h.HiddenFromSubAdmin
+                          && !h.PendingSeatUpgrade, ct);
+
+        int availableSlots = tenant.MaxHosts == 0
+            ? int.MaxValue
+            : Math.Max(0, tenant.MaxHosts - activeCount);
+
+        if (availableSlots <= 0) return 0;
+
+        var waitingQuery = db.RegisteredHosts
+            .Where(h => h.TenantId == tenantId && h.IsAllowed && h.PendingSeatUpgrade)
+            .OrderBy(h => h.FirstSeenAt);
+
+        var toPromote = availableSlots == int.MaxValue
+            ? await waitingQuery.ToListAsync(ct)
+            : await waitingQuery.Take(availableSlots).ToListAsync(ct);
+
+        if (toPromote.Count == 0) return 0;
+
+        foreach (var row in toPromote)
+        {
+            row.PendingSeatUpgrade = false;
+            row.HiddenFromSubAdmin = false;
+
+            if (_tenantHosts.TryGetValue(tenantId, out var pool) &&
+                pool.TryGetValue(row.MachineId, out var live))
+            {
+                live.PendingSeatUpgrade = false;
+                live.HiddenFromSubAdmin = false;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        Console.WriteLine($"[Hub] Promoted {toPromote.Count} waiting host(s) for tenant {tenant.DisplayName} ({tenantId})");
+        return toPromote.Count;
+    }
 
     private async Task HandleSetHostVisibilityAsync(ConnectedAdmin superAdmin, SetHostVisibilityMessage req, CancellationToken ct)
     {
@@ -611,6 +768,8 @@ public sealed class ConnectionHub
         if (hostRow is not null)
         {
             hostRow.HiddenFromSubAdmin = req.HiddenFromSubAdmin;
+            // Explicit Super Admin takeover or restore clears PendingSeatUpgrade
+            hostRow.PendingSeatUpgrade = false;
             await db.SaveChangesAsync(ct);
         }
 
@@ -618,6 +777,7 @@ public sealed class ConnectionHub
             pool.TryGetValue(req.MachineId, out var liveHost))
         {
             liveHost.HiddenFromSubAdmin = req.HiddenFromSubAdmin;
+            liveHost.PendingSeatUpgrade = false;
 
             // If hidden from sub-admin while the sub-admin had an active session on this node, terminate it immediately.
             if (req.HiddenFromSubAdmin &&
@@ -630,6 +790,10 @@ public sealed class ConnectionHub
                 subSession.Stop();
             }
         }
+
+        // Taking over a node frees a Sub-Admin seat - auto-promote any oldest waiting over-limit PC
+        if (req.HiddenFromSubAdmin)
+            await PromotePendingHostsAsync(req.TenantId, ct);
 
         Console.WriteLine($"[Hub] Super Admin set HiddenFromSubAdmin={req.HiddenFromSubAdmin} for host {req.MachineId} (Tenant: {req.TenantId})");
 
@@ -653,22 +817,29 @@ public sealed class ConnectionHub
     {
         var tenants = await _tenantStore.GetAllAsync();
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var hostCounts = await db.RegisteredHosts
+        var seatStats = await db.RegisteredHosts
             .AsNoTracking()
             .Where(h => h.IsAllowed)
             .GroupBy(h => h.TenantId)
-            .Select(g => new { TenantId = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.TenantId, x => x.Count, ct);
+            .Select(g => new
+            {
+                TenantId = g.Key,
+                ActiveSeats = g.Count(h => !h.HiddenFromSubAdmin && !h.PendingSeatUpgrade),
+                PendingSeats = g.Count(h => h.PendingSeatUpgrade)
+            })
+            .ToDictionaryAsync(x => x.TenantId, x => x, ct);
 
         var infos = tenants.Select(t =>
         {
-            var onlineCount = _tenantHosts.TryGetValue(t.TenantId, out var pool) ? pool.Count : 0;
-            var totalCount  = Math.Max(onlineCount, hostCounts.GetValueOrDefault(t.TenantId, 0));
+            var onlineCount  = _tenantHosts.TryGetValue(t.TenantId, out var pool) ? pool.Count : 0;
+            var stat         = seatStats.GetValueOrDefault(t.TenantId);
+            var activeSeats  = stat?.ActiveSeats ?? 0;
+            var pendingSeats = stat?.PendingSeats ?? 0;
             return new TenantInfoMessage(
                 t.TenantId, t.DisplayName, t.AdminEmail,
-                onlineCount, totalCount,
+                onlineCount, activeSeats,
                 t.IsActive, t.CreatedAt,
-                t.LicenseKey, t.AdminToken, t.HostToken, t.MaxHosts);
+                t.LicenseKey, t.AdminToken, t.HostToken, t.MaxHosts, pendingSeats);
         }).ToArray();
 
         var msg = new TenantListMessage(infos);
@@ -705,9 +876,9 @@ public sealed class ConnectionHub
 
     private async Task NotifyAdminHostOnlineAsync(ConnectedHost host, Tenant tenant, CancellationToken ct)
     {
-        var msg = new HostOnlineMessage(host.MachineId, host.MachineName, tenant.TenantId, tenant.DisplayName, host.HiddenFromSubAdmin);
+        var msg = new HostOnlineMessage(host.MachineId, host.MachineName, tenant.TenantId, tenant.DisplayName, host.HiddenFromSubAdmin, host.PendingSeatUpgrade);
         await NotifyAdminsAsync(host.TenantId, MessageType.HostOnline,
-            JsonSerializer.SerializeToUtf8Bytes(msg), ct, skipSubAdmin: host.HiddenFromSubAdmin);
+            JsonSerializer.SerializeToUtf8Bytes(msg), ct, skipSubAdmin: host.HiddenFromSubAdmin || host.PendingSeatUpgrade);
     }
 
     private async Task NotifyAdminHostOfflineAsync(ConnectedHost host, Tenant tenant, CancellationToken ct)
@@ -756,6 +927,7 @@ public sealed class ConnectedHost
     public required string OsVersion { get; init; }
     public required string TenantId { get; init; }
     public bool HiddenFromSubAdmin { get; set; }
+    public bool PendingSeatUpgrade { get; set; }
     public required WebSocket WebSocket { get; init; }
     public required WebSocketStreamAdapter Stream { get; init; }
     public DateTime ConnectedAt { get; init; }

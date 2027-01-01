@@ -132,6 +132,13 @@ public sealed class TenantStore
                 """;
             await cmd.ExecuteNonQueryAsync();
 
+            // v6: add PendingSeatUpgrade column to RegisteredHosts (over-limit holding queue)
+            cmd.CommandText = """
+                ALTER TABLE "RegisteredHosts"
+                ADD COLUMN IF NOT EXISTS "PendingSeatUpgrade" boolean NOT NULL DEFAULT false;
+                """;
+            await cmd.ExecuteNonQueryAsync();
+
             Console.WriteLine("[TenantStore] Schema migrations applied.");
         }
         finally

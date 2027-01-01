@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS "RegisteredHosts" (
     "FirstSeenAt" timestamp with time zone NOT NULL DEFAULT now(),
     "LastSeenAt"         timestamp with time zone NOT NULL DEFAULT now(),
     "IsAllowed"          boolean NOT NULL DEFAULT true,
-    "HiddenFromSubAdmin" boolean NOT NULL DEFAULT false
+    "HiddenFromSubAdmin" boolean NOT NULL DEFAULT false,
+    "PendingSeatUpgrade" boolean NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS "IX_RegisteredHosts_TenantId_MachineId" ON "RegisteredHosts" ("TenantId", "MachineId");
@@ -105,8 +106,8 @@ SELECT format(
 
     $hostsSqlQuery = @'
 SELECT format(
-    'INSERT INTO "RegisteredHosts" ("Id","TenantId","MachineId","MachineName","OsVersion","FirstSeenAt","LastSeenAt","IsAllowed","HiddenFromSubAdmin") VALUES (%L,%L,%L,%L,%L,%L,%L,%L,%L) ON CONFLICT ("TenantId","MachineId") DO NOTHING;',
-    "Id", "TenantId", "MachineId", "MachineName", "OsVersion", "FirstSeenAt", "LastSeenAt", "IsAllowed", "HiddenFromSubAdmin"
+    'INSERT INTO "RegisteredHosts" ("Id","TenantId","MachineId","MachineName","OsVersion","FirstSeenAt","LastSeenAt","IsAllowed","HiddenFromSubAdmin","PendingSeatUpgrade") VALUES (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) ON CONFLICT ("TenantId","MachineId") DO NOTHING;',
+    "Id", "TenantId", "MachineId", "MachineName", "OsVersion", "FirstSeenAt", "LastSeenAt", "IsAllowed", "HiddenFromSubAdmin", "PendingSeatUpgrade"
 ) FROM "RegisteredHosts" ORDER BY "Id";
 '@
 

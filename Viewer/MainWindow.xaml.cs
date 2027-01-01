@@ -119,6 +119,8 @@ public partial class MainWindow : Window
         _nodeFilterTenantId = null;
         if (SuperAdminNodeFilters is not null)
             SuperAdminNodeFilters.Visibility = Visibility.Collapsed;
+        if (SubAdminSeatQuotaBanner is not null)
+            SubAdminSeatQuotaBanner.Visibility = Visibility.Collapsed;
         if (UnhideAllNodesBtn is not null)
             UnhideAllNodesBtn.Visibility = Visibility.Collapsed;
         RefreshNodesView();
@@ -160,6 +162,7 @@ public partial class MainWindow : Window
         _client.Disconnected        += OnDisconnected;
         _client.TenantListReceived  += OnTenantListReceived;
         _client.TenantCreated       += OnTenantCreated;
+        _client.TenantSeatQuotaReceived += OnTenantSeatQuotaReceived;
         _client.ShellOutputReceived += OnShellOutputReceived;
         _client.ShellStarted        += OnShellStarted;
         _client.ShellEnded          += OnShellEnded;
@@ -389,12 +392,13 @@ public partial class MainWindow : Window
                 if (!string.IsNullOrWhiteSpace(resolvedName))
                     existing.TenantName = resolvedName;
                 existing.HiddenFromSubAdmin = msg.HiddenFromSubAdmin;
+                existing.PendingSeatUpgrade = msg.PendingSeatUpgrade;
             }
             else
             {
                 Nodes.Insert(0, new NodeViewModel(
                     new HostInfoMessage(msg.MachineId, msg.MachineName, "", true, DateTime.UtcNow,
-                        msg.TenantId, resolvedName, msg.HiddenFromSubAdmin),
+                        msg.TenantId, resolvedName, msg.HiddenFromSubAdmin, msg.PendingSeatUpgrade),
                     isSuperAdmin,
                     _locallyHiddenMachineIds.Contains(msg.MachineId)));
             }
@@ -451,6 +455,56 @@ public partial class MainWindow : Window
             RebuildNodeTenantFilterOptions();
             RefreshNodesView();
             RefreshTenantsView();
+        });
+    }
+
+    private void OnTenantSeatQuotaReceived(object? sender, TenantSeatQuotaMessage quota)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_client?.IsSuperAdmin == true || SubAdminSeatQuotaBanner is null)
+                return;
+
+            SubAdminSeatQuotaBanner.Visibility = Visibility.Visible;
+
+            if (quota.MaxHosts <= 0)
+            {
+                SubAdminSeatQuotaBanner.Background  = ColorBrush("#1e293b");
+                SubAdminSeatQuotaBanner.BorderBrush = ColorBrush("#313244");
+                SubAdminSeatQuotaTitle.Foreground   = ColorBrush("#a6e3a1");
+                SubAdminSeatQuotaTitle.Text         = $"Seats: {quota.UsedSeats} active (Unlimited)";
+                SubAdminSeatQuotaHint.Visibility    = Visibility.Collapsed;
+            }
+            else if (quota.PendingSeatCount > 0)
+            {
+                var pcWord = quota.PendingSeatCount == 1 ? "PC" : "PCs";
+                SubAdminSeatQuotaBanner.Background  = ColorBrush("#3b1f2b");
+                SubAdminSeatQuotaBanner.BorderBrush = ColorBrush("#f38ba8");
+                SubAdminSeatQuotaTitle.Foreground   = ColorBrush("#f38ba8");
+                SubAdminSeatQuotaTitle.Text         = $"⚠ {quota.UsedSeats} / {quota.MaxHosts} seats full · {quota.PendingSeatCount} extra {pcWord} waiting";
+                SubAdminSeatQuotaHint.Foreground    = ColorBrush("#f9e2af");
+                SubAdminSeatQuotaHint.Text          = "Contact your admin to upgrade your plan and unlock waiting machines.";
+                SubAdminSeatQuotaHint.Visibility    = Visibility.Visible;
+            }
+            else if (quota.UsedSeats >= quota.MaxHosts)
+            {
+                SubAdminSeatQuotaBanner.Background  = ColorBrush("#3b321d");
+                SubAdminSeatQuotaBanner.BorderBrush = ColorBrush("#f9e2af");
+                SubAdminSeatQuotaTitle.Foreground   = ColorBrush("#f9e2af");
+                SubAdminSeatQuotaTitle.Text         = $"⚠ Seats: {quota.UsedSeats} / {quota.MaxHosts} (Limit Reached)";
+                SubAdminSeatQuotaHint.Foreground    = ColorBrush("#cdd6f4");
+                SubAdminSeatQuotaHint.Text          = "Contact your admin to upgrade before adding more machines.";
+                SubAdminSeatQuotaHint.Visibility    = Visibility.Visible;
+            }
+            else
+            {
+                int remaining = Math.Max(0, quota.MaxHosts - quota.UsedSeats);
+                SubAdminSeatQuotaBanner.Background  = ColorBrush("#1e293b");
+                SubAdminSeatQuotaBanner.BorderBrush = ColorBrush("#313244");
+                SubAdminSeatQuotaTitle.Foreground   = ColorBrush("#89b4fa");
+                SubAdminSeatQuotaTitle.Text         = $"Seats: {quota.UsedSeats} / {quota.MaxHosts} used ({remaining} open)";
+                SubAdminSeatQuotaHint.Visibility    = Visibility.Collapsed;
+            }
         });
     }
 
@@ -698,11 +752,14 @@ public partial class MainWindow : Window
 
         var options = new List<NodeFilterOption>();
         int visibleCount = Nodes.Count(n => !_locallyHiddenMachineIds.Contains(n.MachineId));
-        int superAdminOnlyCount = Nodes.Count(n => n.HiddenFromSubAdmin && !_locallyHiddenMachineIds.Contains(n.MachineId));
+        int superAdminOnlyCount = Nodes.Count(n => n.HiddenFromSubAdmin && !n.PendingSeatUpgrade && !_locallyHiddenMachineIds.Contains(n.MachineId));
+        int pendingUpgradeCount = Nodes.Count(n => n.PendingSeatUpgrade && !_locallyHiddenMachineIds.Contains(n.MachineId));
         int locallyHiddenCount = Nodes.Count(n => _locallyHiddenMachineIds.Contains(n.MachineId));
 
         options.Add(new NodeFilterOption("ALL", null, $"All Tenants ({visibleCount})"));
         options.Add(new NodeFilterOption("SUPERADMIN_ONLY", null, $"🔒 Super Admin Only ({superAdminOnlyCount})"));
+        if (pendingUpgradeCount > 0 || _nodeFilterMode == "PENDING_UPGRADE")
+            options.Add(new NodeFilterOption("PENDING_UPGRADE", null, $"⏳ Over Seat Limit ({pendingUpgradeCount})"));
         if (locallyHiddenCount > 0 || _nodeFilterMode == "LOCALLY_HIDDEN")
             options.Add(new NodeFilterOption("LOCALLY_HIDDEN", null, $"👁 Hidden From My Sight ({locallyHiddenCount})"));
 
@@ -755,7 +812,8 @@ public partial class MainWindow : Window
             filtered = _nodeFilterMode switch
             {
                 "LOCALLY_HIDDEN"  => filtered.Where(n => _locallyHiddenMachineIds.Contains(n.MachineId)),
-                "SUPERADMIN_ONLY" => filtered.Where(n => n.HiddenFromSubAdmin && !_locallyHiddenMachineIds.Contains(n.MachineId)),
+                "SUPERADMIN_ONLY" => filtered.Where(n => n.HiddenFromSubAdmin && !n.PendingSeatUpgrade && !_locallyHiddenMachineIds.Contains(n.MachineId)),
+                "PENDING_UPGRADE" => filtered.Where(n => n.PendingSeatUpgrade && !_locallyHiddenMachineIds.Contains(n.MachineId)),
                 "TENANT"          => filtered.Where(n => n.TenantId == _nodeFilterTenantId && !_locallyHiddenMachineIds.Contains(n.MachineId)),
                 _                 => filtered.Where(n => !_locallyHiddenMachineIds.Contains(n.MachineId))
             };
@@ -3212,30 +3270,39 @@ public class TenantViewModel
     public string TenantId        { get; }
     public string DisplayName     { get; }
     public string AdminEmail      { get; }
-    public int    OnlineNodeCount { get; }
-    public int    TotalNodeCount  { get; }
-    public int    MaxHosts        { get; }
-    public bool   IsActive        { get; }
-    public string LicenseKey      { get; }
-    public string AdminToken      { get; }
-    public string HostToken       { get; }
+    public int    OnlineNodeCount  { get; }
+    public int    TotalNodeCount   { get; }
+    public int    MaxHosts         { get; }
+    public int    PendingSeatCount { get; }
+    public bool   IsActive         { get; }
+    public string LicenseKey       { get; }
+    public string AdminToken       { get; }
+    public string HostToken        { get; }
     public string StatusLabel  => IsActive ? "Active" : "Suspended";
-    public string NodesSummary => MaxHosts > 0
-        ? $"{OnlineNodeCount} online ({TotalNodeCount}/{MaxHosts} seats)  -  {AdminEmail}"
-        : $"{OnlineNodeCount}/{TotalNodeCount} online (∞)  -  {AdminEmail}";
+    public string NodesSummary
+    {
+        get
+        {
+            var pendingSuffix = PendingSeatCount > 0 ? $", +{PendingSeatCount} waiting" : "";
+            return MaxHosts > 0
+                ? $"{OnlineNodeCount} online ({TotalNodeCount}/{MaxHosts} seats{pendingSuffix})  -  {AdminEmail}"
+                : $"{OnlineNodeCount}/{TotalNodeCount} online (∞{pendingSuffix})  -  {AdminEmail}";
+        }
+    }
 
     public TenantViewModel(TenantInfoMessage msg)
     {
-        TenantId        = msg.TenantId;
-        DisplayName     = msg.DisplayName;
-        AdminEmail      = msg.AdminEmail;
-        OnlineNodeCount = msg.OnlineNodeCount;
-        TotalNodeCount  = msg.TotalNodeCount;
-        MaxHosts        = msg.MaxHosts;
-        IsActive        = msg.IsActive;
-        LicenseKey      = msg.LicenseKey;
-        AdminToken      = msg.AdminToken;
-        HostToken       = msg.HostToken;
+        TenantId         = msg.TenantId;
+        DisplayName      = msg.DisplayName;
+        AdminEmail       = msg.AdminEmail;
+        OnlineNodeCount  = msg.OnlineNodeCount;
+        TotalNodeCount   = msg.TotalNodeCount;
+        MaxHosts         = msg.MaxHosts;
+        PendingSeatCount = msg.PendingSeatCount;
+        IsActive         = msg.IsActive;
+        LicenseKey       = msg.LicenseKey;
+        AdminToken       = msg.AdminToken;
+        HostToken        = msg.HostToken;
     }
 }
 
@@ -3252,6 +3319,7 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
     private DateTime _lastSeen;
     private string _tenantName;
     private bool _hiddenFromSubAdmin;
+    private bool _pendingSeatUpgrade;
     private bool _isLocallyHidden;
 
     public NodeViewModel(HostInfoMessage info, bool isSuperAdminView = false, bool isLocallyHidden = false)
@@ -3262,6 +3330,7 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
         _lastSeen           = info.LastSeen;
         _tenantName         = info.TenantName;
         _hiddenFromSubAdmin = info.HiddenFromSubAdmin;
+        _pendingSeatUpgrade = info.PendingSeatUpgrade;
         _isLocallyHidden    = isLocallyHidden;
     }
 
@@ -3302,6 +3371,21 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    public bool PendingSeatUpgrade
+    {
+        get => _pendingSeatUpgrade;
+        set
+        {
+            if (_pendingSeatUpgrade == value) return;
+            _pendingSeatUpgrade = value;
+            OnPropertyChanged(nameof(PendingSeatUpgrade));
+            OnPropertyChanged(nameof(OwnerBadgeText));
+            OnPropertyChanged(nameof(OwnerBadgeColor));
+            OnPropertyChanged(nameof(ReassignButtonText));
+            OnPropertyChanged(nameof(ReassignButtonBg));
+        }
+    }
+
     public bool IsLocallyHidden
     {
         get => _isLocallyHidden;
@@ -3318,18 +3402,24 @@ public sealed class NodeViewModel : System.ComponentModel.INotifyPropertyChanged
         _isSuperAdminView ? Visibility.Visible : Visibility.Collapsed;
 
     public string OwnerBadgeText =>
-        _hiddenFromSubAdmin
-            ? $"🔒 Super Admin Only ({TenantDisplayName})"
-            : $"🏢 {TenantDisplayName}";
+        _pendingSeatUpgrade
+            ? $"⏳ Over Seat Limit ({TenantDisplayName})"
+            : _hiddenFromSubAdmin
+                ? $"🔒 Super Admin Only ({TenantDisplayName})"
+                : $"🏢 {TenantDisplayName}";
 
     public string OwnerBadgeColor =>
-        _hiddenFromSubAdmin ? "#f9e2af" : "#89b4fa";
+        _pendingSeatUpgrade ? "#fab387" :
+        _hiddenFromSubAdmin ? "#f9e2af" :
+                              "#89b4fa";
 
     public string ReassignButtonText =>
-        _hiddenFromSubAdmin ? "Restore to Sub-Admin" : "Switch over";
+        _pendingSeatUpgrade ? "Release to Sub-Admin" :
+        _hiddenFromSubAdmin ? "Restore to Sub-Admin" :
+                              "Switch over";
 
     public string ReassignButtonBg =>
-        _hiddenFromSubAdmin ? "#a6e3a1" : "#f9e2af";
+        (_hiddenFromSubAdmin || _pendingSeatUpgrade) ? "#a6e3a1" : "#f9e2af";
 
     public string LocalHideButtonText =>
         _isLocallyHidden ? "👁 Unhide" : "👁 Hide";

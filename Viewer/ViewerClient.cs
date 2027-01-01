@@ -30,6 +30,7 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<string>? Disconnected;
     public event EventHandler<TenantInfoMessage[]>? TenantListReceived;
     public event EventHandler<CreateTenantAckMessage>? TenantCreated;
+    public event EventHandler<TenantSeatQuotaMessage>? TenantSeatQuotaReceived;
 
     // ---- Remote Console + Monitor events ----
     public event EventHandler<ShellOutputMessage>? ShellOutputReceived;
@@ -247,6 +248,11 @@ public sealed class ViewerClient : IAsyncDisposable
                     case MessageType.CreateTenantAck:
                         var tenantAck = JsonSerializer.Deserialize<CreateTenantAckMessage>(payload);
                         TenantCreated?.Invoke(this, tenantAck);
+                        break;
+
+                    case MessageType.TenantSeatQuota:
+                        var quota = JsonSerializer.Deserialize<TenantSeatQuotaMessage>(payload);
+                        TenantSeatQuotaReceived?.Invoke(this, quota);
                         break;
 
                     // ---- Remote Console ----

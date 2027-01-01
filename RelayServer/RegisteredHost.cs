@@ -49,8 +49,16 @@ public sealed class RegisteredHost
     public bool IsAllowed { get; set; } = true;
 
     /// <summary>
-    /// If true, the Super Admin has taken over / hidden this node from its Sub-Admin.
+    /// If true, the Super Admin has taken over / hidden this node from its Sub-Admin
+    /// (or it is being held over the tenant's MaxHosts seat limit).
     /// Only the Super Admin can see and connect to it; the Sub-Admin cannot see or control it.
     /// </summary>
     public bool HiddenFromSubAdmin { get; set; } = false;
+
+    /// <summary>
+    /// If true, this machine registered while the tenant was at its MaxHosts seat limit.
+    /// Visible and controllable by the Super Admin, hidden from the Sub-Admin until MaxHosts
+    /// increases or an active seat is freed (at which point it is automatically promoted).
+    /// </summary>
+    public bool PendingSeatUpgrade { get; set; } = false;
 }
