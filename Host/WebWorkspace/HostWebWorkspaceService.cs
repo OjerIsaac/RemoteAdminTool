@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
+using System.Management;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -501,14 +502,44 @@ public sealed class HostWebWorkspaceService : IDisposable
                     break;
 
                 case WebWorkspaceCommandKind.ClearProfile:
+                {
+                    // Clear all cookies, browser cache, origin storage (exact origin + wildcard), and in-page storage
+                    await SendCdpCommandAsync("Storage.clearCookies", null, ct);
                     await SendCdpCommandAsync("Network.clearBrowserCookies", null, ct);
+                    await SendCdpCommandAsync("Network.clearBrowserCache", null, ct);
+
+                    if (Uri.TryCreate(_currentUrl, UriKind.Absolute, out var curUri) &&
+                        (curUri.Scheme == Uri.UriSchemeHttp || curUri.Scheme == Uri.UriSchemeHttps))
+                    {
+                        var origin = curUri.GetLeftPart(UriPartial.Authority);
+                        await SendCdpCommandAsync("Storage.clearDataForOrigin", new Dictionary<string, object?>
+                        {
+                            ["origin"] = origin,
+                            ["storageTypes"] = "all"
+                        }, ct);
+                    }
+
                     await SendCdpCommandAsync("Storage.clearDataForOrigin", new Dictionary<string, object?>
                     {
                         ["origin"] = "*",
                         ["storageTypes"] = "all"
                     }, ct);
-                    await SendCurrentStatusAsync("Workspace cookies & site data cleared.");
+
+                    await SendCdpCommandAsync("Runtime.evaluate", new Dictionary<string, object?>
+                    {
+                        ["expression"] = "try { localStorage.clear(); sessionStorage.clear(); } catch {}"
+                    }, ct);
+
+                    // Reload page ignoring cache so the cleared/logged-out state appears immediately
+                    await SendCdpCommandAsync("Page.reload", new Dictionary<string, object?>
+                    {
+                        ["ignoreCache"] = true
+                    }, ct);
+                    await SendCurrentStatusAsync("Workspace cookies, cache & site data cleared.");
+                    await Task.Delay(350, ct);
+                    await RequestScreenshotAsync(ct);
                     break;
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -559,11 +590,27 @@ public sealed class HostWebWorkspaceService : IDisposable
 
         if (ws is not null)
         {
+            // 1. Ask Chromium cleanly via CDP Browser.close so ALL windows/tabs/helper processes exit
             try
             {
                 if (ws.State == WebSocketState.Open)
                 {
-                    using var closeCts = new CancellationTokenSource(500);
+                    using var closeCmdCts = new CancellationTokenSource(400);
+                    var closeEnvelope = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object?>
+                    {
+                        ["id"] = Interlocked.Increment(ref _cdpCommandId),
+                        ["method"] = "Browser.close"
+                    });
+                    await ws.SendAsync(closeEnvelope, WebSocketMessageType.Text, true, closeCmdCts.Token);
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (ws.State == WebSocketState.Open)
+                {
+                    using var closeCts = new CancellationTokenSource(400);
                     await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Stopped", closeCts.Token);
                 }
             }
@@ -573,9 +620,14 @@ public sealed class HostWebWorkspaceService : IDisposable
 
         if (proc is not null)
         {
+            try { proc.WaitForExit(500); } catch { }
             TryKillProcess(proc);
             try { proc.Dispose(); } catch { }
         }
+
+        // 2. Sweep any detached Edge/Chrome child processes holding our isolated workspace profile
+        //    (strictly matched by profile folder name so the Host user's personal browser is NEVER touched)
+        KillLingeringWorkspaceBrowserProcesses();
 
         try { cts?.Dispose(); } catch { }
 
@@ -1057,6 +1109,38 @@ public sealed class HostWebWorkspaceService : IDisposable
         {
             if (!proc.HasExited)
                 proc.Kill(entireProcessTree: true);
+        }
+        catch { }
+    }
+
+    private static void KillLingeringWorkspaceBrowserProcesses()
+    {
+        try
+        {
+            var profileMarker = GetProfileDirectory();
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'msedge.exe' OR Name = 'chrome.exe'");
+            foreach (ManagementObject obj in searcher.Get())
+            {
+                try
+                {
+                    var cmdLine = obj["CommandLine"]?.ToString();
+                    if (string.IsNullOrWhiteSpace(cmdLine)) continue;
+
+                    if (cmdLine.Contains(profileMarker, StringComparison.OrdinalIgnoreCase) ||
+                        cmdLine.Contains("RemoteAdminWebWorkspace_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int pid = Convert.ToInt32(obj["ProcessId"]);
+                        if (pid > 0)
+                        {
+                            using var p = Process.GetProcessById(pid);
+                            if (!p.HasExited)
+                                p.Kill(entireProcessTree: true);
+                        }
+                    }
+                }
+                catch { }
+            }
         }
         catch { }
     }

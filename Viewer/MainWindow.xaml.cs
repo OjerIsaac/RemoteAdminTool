@@ -1898,10 +1898,12 @@ public partial class MainWindow : Window
 
     private async void WebWsStopBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client is not null && !string.IsNullOrWhiteSpace(_webWsId))
-            await _client.StopWebWorkspaceAsync(_webWsId, "Stopped by Viewer.");
+        // Synchronously kill tab state FIRST so no queued frames or late approvals can re-awake it
+        var idToStop = _webWsId;
+        ResetWebWorkspaceUI("Web Workspace stopped. Click 'Launch Workspace' or 'Go' to start again.", sendStopToHost: false);
 
-        ResetWebWorkspaceUI("Web Workspace stopped by Viewer.", sendStopToHost: false);
+        if (_client is not null && !string.IsNullOrWhiteSpace(idToStop))
+            await _client.StopWebWorkspaceAsync(idToStop, "Stopped by Viewer.");
     }
 
     private async void WebWsGoBtn_Click(object sender, RoutedEventArgs e)
@@ -1968,6 +1970,7 @@ public partial class MainWindow : Window
     private async void WebWsClearProfileBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client is null || !_webWsActive || string.IsNullOrWhiteSpace(_webWsId)) return;
+        WebWsStatusText.Text = "Clearing workspace cookies, cache & site data...";
         await _client.SendWebWorkspaceCommandAsync(new WebWorkspaceCommandMessage(
             WebWorkspaceProtocol.ProtocolVersion, _webWsId, WebWorkspaceCommandKind.ClearProfile));
     }
@@ -1976,6 +1979,14 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            // Ignore late/stale approval if the user already clicked Stop Workspace
+            if (string.IsNullOrWhiteSpace(_webWsId) ||
+                !string.Equals(_webWsId, app.WorkspaceId, StringComparison.OrdinalIgnoreCase))
+            {
+                _ = _client?.StopWebWorkspaceAsync(app.WorkspaceId, "Cancelled by Viewer before start.");
+                return;
+            }
+
             _webWsId = app.WorkspaceId;
             _webWsActive = true;
             _webWsInputEnabled = true;
@@ -2057,10 +2068,11 @@ public partial class MainWindow : Window
         if (!string.Equals(_webWsId, wid.ToString("D"), StringComparison.OrdinalIgnoreCase))
             return;
 
+        var expectedId = wid.ToString("D");
         var jpegCopy = jpegSpan.ToArray();
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (!_webWsActive) return;
+            if (!_webWsActive || !string.Equals(_webWsId, expectedId, StringComparison.OrdinalIgnoreCase)) return;
             try
             {
                 _webWsViewportWidth = vw;
