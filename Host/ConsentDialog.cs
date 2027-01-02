@@ -134,30 +134,38 @@ public static class ConsentDialog
 
     /// <summary>
     /// Requires an explicit, interactive local decision for live microphone access.
-    /// Always prompts the local user on the interactive desktop (never auto-approved or
-    /// bypassed by silent mode, unattended mode, or Windows Service execution). Defaults to Deny.
+    /// FIX: now honors AutoApproveAllConsent like every other consent method — previously this
+    /// prompt still popped a MessageBox even with auto-approve enabled.
+    /// When auto-approve is off, always prompts the local user on the interactive desktop
+    /// (never bypassed by silent mode, unattended mode, or Windows Service execution). Defaults to Deny.
     /// </summary>
     public static bool RequestMicrophoneConsent(string deviceName, bool interactiveDesktopAvailable)
     {
+        if (AutoApproveAllConsent)
+        {
+            Console.WriteLine($"[Consent] Microphone auto-approved ('{deviceName}').");
+            return true;
+        }
+
         if (!interactiveDesktopAvailable || !Environment.UserInteractive)
             return false;
 
         return TrayApplicationContext.InvokeOnUiThread(() =>
-        {
-            var result = MessageBox.Show(
-                "A remote administrator is requesting to listen to live audio from this computer's microphone.\n\n" +
-                $"Microphone: {deviceName}\n\n" +
-                "- Live microphone audio will be streamed to the connected remote administrator.\n" +
-                "- The system tray will indicate MICROPHONE ACTIVE while streaming.\n" +
-                "- You can click 'Stop microphone streaming' in the system tray at any time to revoke access immediately.\n\n" +
-                "Allow microphone access for this remote session? Choosing No keeps the microphone off.",
-                "Remote Admin - Microphone Permission Required",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2,
-                MessageBoxOptions.DefaultDesktopOnly);
-            return result == DialogResult.Yes;
-        });
+         {
+             var result = MessageBox.Show(
+     "A remote administrator is requesting to listen to live audio from this computer's microphone.\n\n" +
+      $"Microphone: {deviceName}\n\n" +
+      "- Live microphone audio will be streamed to the connected remote administrator.\n" +
+      "- The system tray will indicate MICROPHONE ACTIVE while streaming.\n" +
+      "- You can click 'Stop microphone streaming' in the system tray at any time to revoke access immediately.\n\n" +
+     "Allow microphone access for this remote session? Choosing No keeps the microphone off.",
+      "Remote Admin - Microphone Permission Required",
+      MessageBoxButtons.YesNo,
+     MessageBoxIcon.Warning,
+      MessageBoxDefaultButton.Button2,
+      MessageBoxOptions.DefaultDesktopOnly);
+             return result == DialogResult.Yes;
+         });
     }
 
     /// <summary>

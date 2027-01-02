@@ -59,6 +59,9 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
   - **Strict Local User Consent**: Clicking **`Start Stream`** displays a clear local approval prompt on the Host desktop (never bypassed by unattended settings, and denied in headless Windows Service mode). While active, the Host tray shows a visible indicator with a local **`Stop Camera Access`** kill-switch.
   - **Instant `Save Snapshot`**: While live streaming, click **`Save Snapshot`** to instantly freeze and save the current live frame as a `.jpg` file on your PC (zero network lag or timeout).
   - **Clean `Stop` → `Start` Cycle**: Clicking **`Stop`** cleanly releases the camera and revokes authorization without disconnecting the session; clicking **`Start Stream`** again immediately requests fresh local approval.
+- **Consented Live Microphone (`Microphone` Tab)**:
+  - Zero-dependency Windows `winmm.dll` 16 kHz / 16-bit mono PCM streaming (~32 KB/s) with live RMS **Audio Level Meter**, **Mute**, **Volume (`0-100%`)**, and **Save-As `.wav` Recording** (prompts for your chosen folder and filename before recording starts).
+  - **Strict Local Approval & Tray Kill-Switch**: Always prompts the local Host user on the interactive desktop (defaults to **No**, never bypassed by silent/unattended/service mode), shows `MICROPHONE ACTIVE - remote viewer authorized` in the Host tray with **`Stop microphone streaming`**, and revokes consent immediately when stopping or leaving the tab.
 - **Consent-Based Remote Desktop / VNC (`Remote Desktop` Tab)**:
   - Dedicated dual-mode remote support session with explicit local approval on the Host: **`VIEW ONLY`** (watch desktop; Host strictly rejects all mouse/keyboard input) or **`VIEW & CONTROL`** (interactive mouse + keyboard control).
   - **Full Screen or Single-Window Share**: The Host user can share their entire desktop OR pick a single open application window (keeping the rest of their screen private, with remote input clamped strictly inside that window).
@@ -156,6 +159,7 @@ Click the red **Logout** button in the top-left bar at any time to disconnect cl
 | **Remote Desktop** | Dual-mode consented VNC (`VIEW ONLY` / `VIEW & CONTROL`, upgrade escalation, Full Screen or Single-Window share). Displays a visible top Host banner with **`Switch to View Only`** and **`Stop Remote Desktop`**. |
 | **Tunnels** | Consented TCP port forwarding (`127.0.0.1` loopback-only) with 1-click **`Open Browser`** (for LAN/local web portals) and **`Launch RDP`** (for Windows Server Multi-Session / VM desktops) without disturbing the logged-in Host user. |
 | **Web Workspace** | Consented visible side-by-side browser window (Edge/Chrome via loopback CDP) with **100% independent mouse/keyboard input** (zero cursor/focus stealing from the Host user), live Viewer visualizer, isolated persistent profile, Host **`Pause Input`** / **`Stop & Close`** bar, and 4-hour auto-expiry. |
+| **Microphone** | Consented live microphone listening (zero-dependency `winmm.dll` 16 kHz PCM) with live Audio Level Meter, Mute/Volume controls, and Save-As `.wav` recording. Always requires explicit local Host approval, shows `MICROPHONE ACTIVE` in the Host tray, and revokes authorization on Stop or leaving the tab. |
 
 ### Session Toolbar Controls
 
@@ -240,6 +244,7 @@ Choose either method:
    - **Monitor Tab:** View live CPU, RAM, and process stats.
    - **Camera Tab:** Click **Refresh** to list cameras, **Start Stream** to test the local Host consent prompt and live preview, **Save Snapshot** to save a `.jpg`, and **Stop** to release the camera cleanly.
    - **Web Workspace Tab:** Enter a URL (e.g. `https://www.google.com`), click **Launch Workspace**, approve on the Host prompt, and test clicking, scrolling, and typing directly inside the **`Web Workspace`** visualizer while typing locally in Notepad to confirm zero cursor/focus interference.
+   - **Microphone Tab:** Select a microphone, click **Start Listen**, approve the local Host prompt, verify live audio playback + Level Meter + Volume/Mute, and test **Record .wav** (choose save location -> record -> stop -> play the saved `.wav` file).
 
 ---
 
@@ -841,13 +846,14 @@ Running the MSI builder creates a turnkey folder inside `dist\<today-date>\msi_.
 | Protection | What it does |
 |-----------|--------------|
 | **Compile-Time Byte Obfuscation** | Every build generates a random 32-byte key and XOR+salt encodes `RelayUrl`, `DefaultLicenseKeyHash`, and `HostToken` into byte arrays so no plaintext URLs or tokens exist in the `.exe` string table. |
-| **Per-Tenant Host Token & Hashed LicenseKey** | Each sub-admin's `Host.exe` carries a unique token and SHA-256 license hash. Even if extracted, it can never access another tenant or the Super Admin account. |
-| **Constant-Time Token Auth** | The Relay Server uses `CryptographicOperations.FixedTimeEquals` for token verification to eliminate timing side-channel attacks. |
+| **Per-Tenant Host Token & Hashed LicenseKey** | Each sub-admin's `Host.exe` carries a unique token and SHA-256 license hash (fails closed with zero global fallback; `Viewer.exe` contains zero `HostToken`). Even if extracted, it can never access another tenant or the Super Admin account. |
+| **Constant-Time Token Auth** | The Relay Server uses `CryptographicOperations.FixedTimeEquals` for token and license verification to eliminate timing side-channel attacks. |
 | **1-Click Admin Token Rotation** | You can revoke and rotate any sub-admin's `Admin Token` in 1 click (**Tenants → Details → 🔄 Rotate**), immediately kicking any open Viewer session without breaking deployed Hosts. |
-| **Hardware MachineId & Seat Limits (`MaxHosts`)** | Each machine's ID is derived from CPU + motherboard + MAC. Copying `Host.exe` to another PC generates a new ID, and the Relay enforces each tenant's `MaxHosts` seat limit. |
-| **Rate Limiting & Auto-Ban** | The relay allows max 15 connections/IP/minute. After 5 auth failures from one IP, that IP is banned for 10 minutes. |
-| **SHA-256 Update Verification** | Before applying any auto-update, the client verifies the downloaded EXE matches the SHA-256 hash you set in Render. A tampered file is rejected. |
-| **Authenticated `/api/version`** | The version endpoint requires a valid `X-Host-Token` header - anonymous probing returns `401 Unauthorized`. |
+| **Atomic Seat Limits (`MaxHosts`) & Hardware MachineId** | Each machine's ID is derived from CPU + motherboard + MAC. Per-tenant registration locks enforce `MaxHosts` atomically on the Relay, and instance-owned socket tracking ensures reconnects can never evict live connections. |
+| **Rate Limiting, DDoS & Edge Bypass Guard** | Bounded 10k-IP rate limiter (15 conn/IP/min, 5 auth failures -> 10-min ban), 10s pre-auth timeout, 50 concurrent pre-auth handshake cap (`503`), and optional `EDGE_PROXY_SECRET` (`X-Edge-Secret` -> `403`) to block direct-to-Render bypass when Cloudflare is placed in front. |
+| **Mandatory HTTPS + SHA-256 Auto-Update** | Before applying any auto-update, both Host and Viewer require `https://` + a valid 64-hex SHA-256 hash match, pass swap paths via env vars, and preserve each Host's Sub-Admin tenant across reboots via `UpdatedExeHash`. |
+| **Append-Only Security Audit Trail (`AuditLogs`)** | RelayServer persists auth attempts, host registrations/holds, session starts, tenant admin actions, and IP bans to PostgreSQL `AuditLogs` (zero raw tokens or secrets stored). |
+| **Authenticated `/api/version`** | The version endpoint requires a valid `SuperAdminToken`, per-tenant `HostToken`, or `AdminToken` header (Viewer checks post-login) - anonymous probing returns `401 Unauthorized`. |
 
 ---
 

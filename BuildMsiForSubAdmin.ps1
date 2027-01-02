@@ -517,7 +517,17 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
      "Pause Input" or "Stop & Close" (or close the browser window X) anytime, and sessions
      auto-expire after 4 hours.
 
-10. SEAT QUOTA BANNER, SEARCH & PAGINATION
+10. MICROPHONE (Consented Live Audio & Save-As .wav Recording)
+   - Click "Refresh" to list available microphones on the Host PC, then click "Start Listen".
+   - For privacy, the local user on the Host PC must explicitly click "Yes" on the on-screen
+     permission prompt before audio starts (never bypassed by unattended/silent mode).
+   - Monitor live audio with the Audio Level Meter, Mute button, and Volume slider.
+   - Click "Record .wav" to choose your exact save folder and filename before recording starts;
+     click "Stop Recording" (or Stop / switch tabs) to finalize and save the .wav file.
+   - Clicking "Stop", switching tabs, or clicking "Stop microphone streaming" in the Host tray
+     immediately ends capture and revokes permission.
+
+11. SEAT QUOTA BANNER, SEARCH & PAGINATION
    - A live Seat Quota bar at the top of Managed Nodes shows your active seats vs plan limit.
      If you install Host on extra machines above your seat limit, those machines stay safely
      registered in holding and appear automatically as soon as your Super Admin increases
