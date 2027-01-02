@@ -72,6 +72,11 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<byte[]>? WebWorkspaceFrameReceived;
     public event EventHandler<WebWorkspaceStatusMessage>? WebWorkspaceStatusReceived;
 
+    // ---- Consented Microphone events ----
+    public event EventHandler<MicrophoneListResponseMessage>? MicrophoneListReceived;
+    public event EventHandler<byte[]>? MicrophoneFrameReceived;
+    public event EventHandler<MicrophoneStatusMessage>? MicrophoneStatusReceived;
+
     /// <summary>
     /// Connect to the relay server and authenticate.
     /// - Sub-admins: pass their LicenseKey and AdminToken.
@@ -421,6 +426,19 @@ public sealed class ViewerClient : IAsyncDisposable
                     case MessageType.WebWorkspaceStatus:
                         WebWorkspaceStatusReceived?.Invoke(this, JsonSerializer.Deserialize<WebWorkspaceStatusMessage>(payload));
                         break;
+
+                    // ---- Consented Microphone ----
+                    case MessageType.MicrophoneListResponse:
+                        MicrophoneListReceived?.Invoke(this, JsonSerializer.Deserialize<MicrophoneListResponseMessage>(payload));
+                        break;
+
+                    case MessageType.MicrophoneFrame:
+                        MicrophoneFrameReceived?.Invoke(this, payload);
+                        break;
+
+                    case MessageType.MicrophoneStatus:
+                        MicrophoneStatusReceived?.Invoke(this, JsonSerializer.Deserialize<MicrophoneStatusMessage>(payload));
+                        break;
                 }
             }
         }
@@ -534,6 +552,17 @@ public sealed class ViewerClient : IAsyncDisposable
 
     public Task SendWebWorkspaceCommandAsync(WebWorkspaceCommandMessage cmd) =>
         SendAsync(MessageType.WebWorkspaceCommand, cmd);
+
+    // ---- Consented Microphone ----
+
+    public Task RequestMicrophoneListAsync() =>
+        SendAsync(MessageType.MicrophoneListRequest, Array.Empty<byte>());
+
+    public Task StartMicrophoneAsync(int deviceIndex, int sampleRate = 16000) =>
+        SendAsync(MessageType.MicrophoneStart, new MicrophoneStartMessage(deviceIndex, sampleRate));
+
+    public Task StopMicrophoneAsync() =>
+        SendAsync(MessageType.MicrophoneStop, Array.Empty<byte>());
 
     // ---- Input forwarding ----
 

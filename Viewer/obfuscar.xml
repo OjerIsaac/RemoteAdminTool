@@ -19,5 +19,7 @@
     <SkipType name="RemoteAdminTool.Viewer.CreateTenantDialog" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <SkipType name="RemoteAdminTool.Viewer.TenantCredentialsDialog" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <SkipType name="RemoteAdminTool.Viewer.MonitorViewModel" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
+    <!-- Preserve winmm.dll waveOut P/Invoke structs and marshaling layouts -->
+    <SkipNamespace name="RemoteAdminTool.Viewer.Audio" />
   </Module>
 </Obfuscator>

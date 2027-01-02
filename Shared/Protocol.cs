@@ -114,6 +114,14 @@ public enum MessageType : byte
     WebWorkspaceInput    = 145, // Viewer -> Relay -> Host: independent mouse/keyboard event dispatched via CDP
     WebWorkspaceCommand  = 146, // Viewer -> Relay -> Host: Navigate, Back, Forward, Reload, Resize, ClearProfile
     WebWorkspaceStatus   = 147, // Host -> Relay -> Viewer: current URL, page title, input enabled/paused, viewport size
+
+    // ---- Consented Microphone Audio ----
+    MicrophoneListRequest  = 150, // Viewer -> Host: enumerate attached microphones
+    MicrophoneListResponse = 151, // Host -> Viewer: microphone devices (or error)
+    MicrophoneStart        = 152, // Viewer -> Host: request explicit local approval and start live audio stream
+    MicrophoneStop         = 153, // Either direction: stop live audio stream and revoke authorization
+    MicrophoneFrame        = 154, // Host -> Viewer: binary packed PCM16 audio chunk
+    MicrophoneStatus       = 155, // Host -> Viewer: live state / status message
 }
 
 public readonly record struct MouseMoveMessage(int X, int Y);

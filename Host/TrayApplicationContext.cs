@@ -19,6 +19,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _stopTunnelsItem;
     private readonly ToolStripMenuItem _stopWebWorkspaceItem;
     private readonly ToolStripMenuItem _stopCameraItem;
+    private readonly ToolStripMenuItem _stopMicrophoneItem;
     private RemoteDesktopBannerForm? _remoteDesktopBanner;
     private WebWorkspaceBannerForm? _webWorkspaceBanner;
 
@@ -32,6 +33,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private static readonly bool ShowRemoteDesktopBanner = false;
 
     public event EventHandler? StopCameraRequested;
+    public event EventHandler? StopMicrophoneRequested;
     public event EventHandler? StopRemoteDesktopRequested;
     public event EventHandler? DowngradeRemoteDesktopToViewOnlyRequested;
     public event EventHandler? StopTunnelsRequested;
@@ -71,6 +73,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _stopCameraItem.Click += (_, _) => StopCameraRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_stopCameraItem);
 
+        _stopMicrophoneItem = new ToolStripMenuItem("Stop microphone streaming") { Enabled = false };
+        _stopMicrophoneItem.Click += (_, _) => StopMicrophoneRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(_stopMicrophoneItem);
+
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApp());
         _notifyIcon.ContextMenuStrip = menu;
@@ -107,6 +113,15 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             _stopCameraItem.Enabled = isStreaming;
             SetStatus(isStreaming ? "CAMERA ACTIVE - remote viewer authorized" : "viewer connected");
+        });
+    }
+
+    public void SetMicrophoneState(bool isStreaming)
+    {
+        RunOnUi(() =>
+        {
+            _stopMicrophoneItem.Enabled = isStreaming;
+            SetStatus(isStreaming ? "MICROPHONE ACTIVE - remote viewer authorized" : "viewer connected");
         });
     }
 

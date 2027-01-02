@@ -37,6 +37,12 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.Camera.CameraService _camera = new();
     private int _cameraFrameSendPending;
 
+    // Consented Microphone Audio (explicit local interactive approval required)
+    private readonly RemoteAdminTool.Host.Audio.MicrophoneService _microphone = new();
+    private readonly SemaphoreSlim _micStartGate = new(1, 1);
+    private volatile bool _micAuthorized;
+    private int _micFrameSendPending;
+
     // Consent-Based Remote Desktop (VNC) - isolated from legacy Screen/Terminal/Files/Camera tabs
     private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopAuthorizationManager _remoteDesktopAuth;
     private readonly RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopService _remoteDesktopService;
@@ -74,6 +80,7 @@ public sealed class HostAgent
     public event EventHandler<bool>? SessionStateChanged;
     public event EventHandler<string>? ConnectionStateChanged;
     public event EventHandler<bool>? CameraStateChanged;
+    public event EventHandler<bool>? MicrophoneStateChanged;
     public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName, string? SharedWindowTitle)>? RemoteDesktopStateChanged;
     public event EventHandler<int>? TunnelsStateChanged;
     public event EventHandler<(bool IsActive, string? OperatorDisplayName, string? CurrentUrl, bool InputEnabled)>? WebWorkspaceStateChanged;
@@ -111,6 +118,8 @@ public sealed class HostAgent
         _remoteDesktopInput = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController(
             new RemoteAdminTool.Host.RemoteDesktop.Win32RemoteDesktopInputSink(_input));
         _webWorkspace.StateChanged += (_, state) => WebWorkspaceStateChanged?.Invoke(this, state);
+        _microphone.FrameEncoded += OnMicrophoneFrameEncoded;
+        _microphone.StreamFailed += OnMicrophoneStreamFailed;
     }
 
     /// <summary>
@@ -313,6 +322,7 @@ public sealed class HostAgent
                     _inActiveSession = true;
                     _cameraAuthorized = false;
                     _cameraAuthorizedDeviceId = null;
+                    _micAuthorized = false;
                     SessionStateChanged?.Invoke(this, true);
                     try
                     {
@@ -324,6 +334,9 @@ public sealed class HostAgent
                         _cameraAuthorized = false;
                         _cameraAuthorizedDeviceId = null;
                         CameraStateChanged?.Invoke(this, false);
+                        _microphone.Stop();
+                        _micAuthorized = false;
+                        MicrophoneStateChanged?.Invoke(this, false);
                         SessionStateChanged?.Invoke(this, false);
                     }
                     Console.WriteLine("[HostAgent] Session ended - back to idle");
@@ -937,6 +950,18 @@ public sealed class HostAgent
                     _ = Task.Run(() => HandleWebWorkspaceCommandAsync(payload, ct), ct);
                     break;
 
+                case MessageType.MicrophoneListRequest:
+                    _ = Task.Run(() => SendMicrophoneListAsync(ct), ct);
+                    break;
+
+                case MessageType.MicrophoneStart:
+                    _ = Task.Run(() => HandleMicrophoneStartAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.MicrophoneStop:
+                    StopMicrophoneLocal(notifyViewer: true, message: "Microphone stopped.");
+                    break;
+
                 case MessageType.Heartbeat:
                     break;
 
@@ -944,6 +969,140 @@ public sealed class HostAgent
                 case MessageType.DisconnectFromHost:
                     return;
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CONSENTED MICROPHONE
+    // -------------------------------------------------------------------------
+
+    /// <summary>Local tray action: immediately stops microphone capture and revokes consent.</summary>
+    public void RevokeMicrophoneAccess()
+    {
+        StopMicrophoneLocal(notifyViewer: true, message: "Microphone access was stopped locally on the Host.");
+    }
+
+    private void StopMicrophoneLocal(bool notifyViewer, string message)
+    {
+        try { _microphone.Stop(); } catch { }
+        _micAuthorized = false;
+        MicrophoneStateChanged?.Invoke(this, false);
+        if (notifyViewer)
+            _ = Task.Run(() => SendMicrophoneStatusAsync(false, message, null, CancellationToken.None));
+    }
+
+    private async Task SendMicrophoneListAsync(CancellationToken ct)
+    {
+        try
+        {
+            var devices = RemoteAdminTool.Host.Audio.MicrophoneDevices.Enumerate().ToArray();
+            var resp = new MicrophoneListResponseMessage(devices, devices.Length == 0 ? "No microphone devices found on this Host." : null);
+            await SendMicrophonePayloadAsync(MessageType.MicrophoneListResponse, resp, ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] Microphone list error: {ex.Message}");
+            await SendMicrophonePayloadAsync(MessageType.MicrophoneListResponse,
+                new MicrophoneListResponseMessage(Array.Empty<MicrophoneDeviceInfo>(), ex.Message), ct);
+        }
+    }
+
+    private async Task HandleMicrophoneStartAsync(byte[] payload, CancellationToken ct)
+    {
+        if (!await _micStartGate.WaitAsync(0, ct))
+        {
+            await SendMicrophoneStatusAsync(false, "Another microphone approval prompt is already open on the Host.", null, ct);
+            return;
+        }
+
+        try
+        {
+            var req = JsonSerializer.Deserialize<MicrophoneStartMessage>(payload);
+            var devices = RemoteAdminTool.Host.Audio.MicrophoneDevices.Enumerate();
+            var dev = devices.FirstOrDefault(d => d.DeviceIndex == req.DeviceIndex);
+            var deviceName = !string.IsNullOrWhiteSpace(dev.Name)
+                ? dev.Name
+                : (devices.Count > 0 ? devices[0].Name : $"Microphone #{req.DeviceIndex + 1}");
+
+            bool interactive = _interactiveCameraConsentAvailable && Environment.UserInteractive;
+            bool approved = ConsentDialog.RequestMicrophoneConsent(deviceName, interactive);
+            Console.WriteLine($"[HostAgent] Microphone permission {(approved ? "APPROVED" : "DENIED")} ({deviceName})");
+
+            if (!approved)
+            {
+                _micAuthorized = false;
+                await SendMicrophoneStatusAsync(false,
+                    interactive
+                        ? "Local user denied microphone access."
+                        : "Microphone access requires explicit local approval on an interactive desktop and is disabled in Windows Service mode.",
+                    deviceName, ct);
+                return;
+            }
+
+            _micAuthorized = true;
+            _microphone.Start(req.DeviceIndex, deviceName, req.SampleRate is >= 8000 and <= 48000 ? req.SampleRate : 16000);
+            MicrophoneStateChanged?.Invoke(this, true);
+            await SendMicrophoneStatusAsync(true, $"Streaming live audio from {deviceName}.", deviceName, ct);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] Microphone start error: {ex.Message}");
+            _micAuthorized = false;
+            try { _microphone.Stop(); } catch { }
+            MicrophoneStateChanged?.Invoke(this, false);
+            await SendMicrophoneStatusAsync(false, $"Could not start microphone: {ex.Message}", null, ct);
+        }
+        finally
+        {
+            _micStartGate.Release();
+        }
+    }
+
+    private void OnMicrophoneFrameEncoded(byte[] payload)
+    {
+        if (!_micAuthorized || !_inActiveSession || Interlocked.Exchange(ref _micFrameSendPending, 1) != 0)
+            return;
+        _ = SendMicrophoneFrameAsync(payload);
+    }
+
+    private async Task SendMicrophoneFrameAsync(byte[] payload)
+    {
+        try
+        {
+            var stream = _stream;
+            if (stream is not null && _micAuthorized && _inActiveSession && ReferenceEquals(stream, _stream))
+                await MessageFraming.WriteFrameAsync(stream, MessageType.MicrophoneFrame, payload, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HostAgent] Microphone frame send error: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref _micFrameSendPending, 0);
+        }
+    }
+
+    private void OnMicrophoneStreamFailed(string reason)
+    {
+        Console.WriteLine($"[HostAgent] Microphone stream failed: {reason}");
+        StopMicrophoneLocal(notifyViewer: true, message: reason);
+    }
+
+    private Task SendMicrophoneStatusAsync(bool streaming, string message, string? deviceName, CancellationToken ct) =>
+        SendMicrophonePayloadAsync(MessageType.MicrophoneStatus, new MicrophoneStatusMessage(streaming, message, deviceName), ct);
+
+    private async Task SendMicrophonePayloadAsync<T>(MessageType type, T msg, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, type, JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[HostAgent] Microphone send {type} error: {ex.Message}");
         }
     }
 

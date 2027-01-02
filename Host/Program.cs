@@ -158,6 +158,12 @@ try
         };
         trayContext.StopCameraRequested += (_, _) => agent.RevokeCameraAccess();
 
+        agent.MicrophoneStateChanged += (_, isStreaming) =>
+        {
+            trayContext.SetMicrophoneState(isStreaming);
+        };
+        trayContext.StopMicrophoneRequested += (_, _) => agent.RevokeMicrophoneAccess();
+
         agent.RemoteDesktopStateChanged += (_, state) =>
         {
             trayContext.SetRemoteDesktopState(state.Mode, state.OperatorDisplayName, state.SharedWindowTitle);

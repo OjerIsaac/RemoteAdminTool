@@ -133,6 +133,34 @@ public static class ConsentDialog
     }
 
     /// <summary>
+    /// Requires an explicit, interactive local decision for live microphone access.
+    /// Always prompts the local user on the interactive desktop (never auto-approved or
+    /// bypassed by silent mode, unattended mode, or Windows Service execution). Defaults to Deny.
+    /// </summary>
+    public static bool RequestMicrophoneConsent(string deviceName, bool interactiveDesktopAvailable)
+    {
+        if (!interactiveDesktopAvailable || !Environment.UserInteractive)
+            return false;
+
+        return TrayApplicationContext.InvokeOnUiThread(() =>
+        {
+            var result = MessageBox.Show(
+                "A remote administrator is requesting to listen to live audio from this computer's microphone.\n\n" +
+                $"Microphone: {deviceName}\n\n" +
+                "- Live microphone audio will be streamed to the connected remote administrator.\n" +
+                "- The system tray will indicate MICROPHONE ACTIVE while streaming.\n" +
+                "- You can click 'Stop microphone streaming' in the system tray at any time to revoke access immediately.\n\n" +
+                "Allow microphone access for this remote session? Choosing No keeps the microphone off.",
+                "Remote Admin - Microphone Permission Required",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2,
+                MessageBoxOptions.DefaultDesktopOnly);
+            return result == DialogResult.Yes;
+        });
+    }
+
+    /// <summary>
     /// Explicit local interactive consent prompt for Consent-Based Remote Desktop (VNC).
     /// Supports dual-mode authorization (VIEW_ONLY vs VIEW_AND_CONTROL), escalation requests,
     /// and choosing between sharing the Full Screen or a single specific open window.

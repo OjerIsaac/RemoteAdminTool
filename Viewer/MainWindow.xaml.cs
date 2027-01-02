@@ -48,6 +48,20 @@ public partial class MainWindow : Window
     private DateTime _webWsLastMouseMoveUtc = DateTime.MinValue;
     private DateTime _webWsFpsWindowUtc = DateTime.UtcNow;
     private int _webWsFramesInWindow;
+
+    // Consented Microphone state
+    private readonly RemoteAdminTool.Viewer.Audio.AudioPlaybackService _audioPlayback = new();
+    private bool _micStreaming;
+    private int _micSampleRate = 16000;
+    private short _micChannels = 1;
+    private long _micBytesInWindow;
+    private DateTime _micRateWindowUtc = DateTime.UtcNow;
+
+    private sealed record MicDeviceOption(MicrophoneDeviceInfo Device)
+    {
+        public override string ToString() => $"{Device.Name} ({(Device.Channels == 2 ? "Stereo" : "Mono")})";
+    }
+
     private sealed record CameraFormatOption(CameraFormatData Format)
     {
         public string Label => $"{Format.Width} × {Format.Height} @ {Format.Fps} FPS ({Format.SubType})";
@@ -192,6 +206,9 @@ public partial class MainWindow : Window
         _client.WebWorkspaceStopReceived += OnWebWorkspaceStopReceived;
         _client.WebWorkspaceFrameReceived += OnWebWorkspaceFrameReceived;
         _client.WebWorkspaceStatusReceived += OnWebWorkspaceStatusReceived;
+        _client.MicrophoneListReceived += OnMicrophoneListReceived;
+        _client.MicrophoneFrameReceived += OnMicrophoneFrameReceived;
+        _client.MicrophoneStatusReceived += OnMicrophoneStatusReceived;
 
         _tunnelService.ConfigureTransport(
             sendOpen: msg => _client is not null ? _client.SendTunnelConnOpenAsync(msg) : Task.CompletedTask,
@@ -2393,6 +2410,222 @@ public partial class MainWindow : Window
         _ => null
     };
 
+    // ---- Consented Microphone ----
+
+    private async void MicRefreshBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+        MicStatusText.Text = "Refreshing microphones...";
+        await _client.RequestMicrophoneListAsync();
+    }
+
+    private async void MicStartBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+        int devIdx = MicDeviceSelector.SelectedItem is MicDeviceOption opt ? opt.Device.DeviceIndex : 0;
+
+        MicStartBtn.IsEnabled = false;
+        MicStopBtn.IsEnabled = true;
+        MicStateBadge.Background = ColorBrush("#3b321d");
+        MicStateBadgeText.Foreground = ColorBrush("#f9e2af");
+        MicStateBadgeText.Text = "PENDING APPROVAL";
+        MicStatusText.Text = "Waiting for explicit local approval on the Host...";
+        MicMetricsText.Text = "";
+        _micBytesInWindow = 0;
+        _micRateWindowUtc = DateTime.UtcNow;
+
+        await _client.StartMicrophoneAsync(devIdx, 16000);
+    }
+
+    private async void MicStopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is not null)
+            await _client.StopMicrophoneAsync();
+        ResetMicrophoneUI("Microphone stopped.", sendStopToHost: false);
+    }
+
+    private void MicMuteBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool nextMuted = !_audioPlayback.Muted;
+        _audioPlayback.Muted = nextMuted;
+        MicMuteBtn.Content = nextMuted ? "Unmute" : "Mute";
+        MicMuteBtn.Background = nextMuted ? ColorBrush("#f38ba8") : ColorBrush("Transparent");
+        MicMuteBtn.Foreground = nextMuted ? ColorBrush("#1e1e2e") : ColorBrush("#cdd6f4");
+    }
+
+    private void MicVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_audioPlayback is null) return;
+        int pct = (int)Math.Round(e.NewValue);
+        _audioPlayback.Volume = pct / 100f;
+        if (MicVolumeText is not null)
+            MicVolumeText.Text = $"{pct}%";
+    }
+
+    private void MicRecordBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_micStreaming) return;
+
+        if (_audioPlayback.IsRecording)
+        {
+            var (savedPath, dataBytes) = _audioPlayback.StopRecording();
+            UpdateMicRecordButtonState(isRecording: false);
+            if (!string.IsNullOrWhiteSpace(savedPath))
+                MicRecordPathText.Text = $"Saved WAV ({dataBytes / 1024.0:F1} KB): {savedPath}";
+            return;
+        }
+
+        // Prompt user to choose exact save folder and filename BEFORE recording begins
+        var rawHost = string.IsNullOrWhiteSpace(SessionHostName.Text) ? "Host" : SessionHostName.Text;
+        var safeHost = string.Concat(rawHost.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Choose Where to Save Microphone Recording",
+            Filter = "WAV Audio (*.wav)|*.wav",
+            DefaultExt = ".wav",
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = $"Mic_{safeHost}_{DateTime.Now:yyyyMMdd_HHmmss}.wav"
+        };
+
+        if (dlg.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dlg.FileName))
+            return;
+
+        try
+        {
+            _audioPlayback.StartRecording(dlg.FileName, _micSampleRate, _micChannels);
+            UpdateMicRecordButtonState(isRecording: true);
+            MicRecordPathText.Text = $"Recording to: {dlg.FileName}";
+        }
+        catch (Exception ex)
+        {
+            MicRecordPathText.Text = $"Could not start recording: {ex.Message}";
+        }
+    }
+
+    private void UpdateMicRecordButtonState(bool isRecording)
+    {
+        if (isRecording)
+        {
+            MicRecordBtn.Content = "Stop Recording";
+            MicRecordBtn.Background = ColorBrush("#f38ba8");
+            MicStateBadge.Background = ColorBrush("#4b1d2b");
+            MicStateBadgeText.Foreground = ColorBrush("#f38ba8");
+            MicStateBadgeText.Text = "RECORDING WAV";
+        }
+        else
+        {
+            MicRecordBtn.Content = "Record .wav";
+            MicRecordBtn.Background = ColorBrush("#f9e2af");
+            if (_micStreaming)
+            {
+                MicStateBadge.Background = ColorBrush("#1f3a2e");
+                MicStateBadgeText.Foreground = ColorBrush("#a6e3a1");
+                MicStateBadgeText.Text = "LIVE AUDIO";
+            }
+        }
+    }
+
+    private void OnMicrophoneListReceived(object? sender, MicrophoneListResponseMessage resp)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            MicDeviceSelector.Items.Clear();
+            if (resp.Devices is { Length: > 0 })
+            {
+                foreach (var d in resp.Devices)
+                    MicDeviceSelector.Items.Add(new MicDeviceOption(d));
+                MicDeviceSelector.SelectedIndex = 0;
+                MicStartBtn.IsEnabled = !_micStreaming;
+                if (!_micStreaming)
+                    MicStatusText.Text = $"Found {resp.Devices.Length} microphone(s). Click 'Start Listen' to request explicit local Host approval.";
+            }
+            else
+            {
+                MicStartBtn.IsEnabled = false;
+                MicStatusText.Text = resp.Error ?? "No microphone devices found on Host.";
+            }
+        });
+    }
+
+    private void OnMicrophoneStatusReceived(object? sender, MicrophoneStatusMessage status)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (status.IsStreaming)
+            {
+                _micStreaming = true;
+                MicStartBtn.IsEnabled = false;
+                MicStopBtn.IsEnabled = true;
+                MicRecordBtn.IsEnabled = true;
+                MicStateBadge.Background = ColorBrush("#1f3a2e");
+                MicStateBadgeText.Foreground = ColorBrush("#a6e3a1");
+                MicStateBadgeText.Text = _audioPlayback.IsRecording ? "RECORDING WAV" : "LIVE AUDIO";
+                MicStatusText.Text = status.Message;
+            }
+            else
+            {
+                ResetMicrophoneUI(status.Message, sendStopToHost: false);
+            }
+        });
+    }
+
+    private void OnMicrophoneFrameReceived(object? sender, byte[] payload)
+    {
+        if (!_micStreaming) return;
+        if (!MicrophoneFrameCodec.TryUnpack(payload, out var sr, out var ch, out _, out var pcm))
+            return;
+
+        _micSampleRate = sr;
+        _micChannels = ch;
+        double level = _audioPlayback.FeedPcm16(sr, ch, pcm);
+        _micBytesInWindow += pcm.Length;
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_micStreaming) return;
+            MicLevelBar.Value = Math.Clamp(level * 100.0, 0, 100);
+            var elapsed = (DateTime.UtcNow - _micRateWindowUtc).TotalSeconds;
+            if (elapsed >= 1.0)
+            {
+                double kbps = (_micBytesInWindow / 1024.0) / elapsed;
+                var recNote = _audioPlayback.IsRecording
+                    ? $" · Rec {_audioPlayback.RecordedBytes / 1024.0:F0} KB"
+                    : "";
+                MicMetricsText.Text = $"{sr / 1000} kHz PCM · {kbps:F1} KB/s{recNote}";
+                _micBytesInWindow = 0;
+                _micRateWindowUtc = DateTime.UtcNow;
+            }
+        }));
+    }
+
+    private void ResetMicrophoneUI(string statusText, bool sendStopToHost)
+    {
+        bool wasStreaming = _micStreaming;
+        _micStreaming = false;
+
+        var (savedPath, dataBytes) = _audioPlayback.StopRecording();
+        _audioPlayback.Stop();
+
+        if (sendStopToHost && wasStreaming && _client is not null)
+            _ = _client.StopMicrophoneAsync();
+
+        MicStartBtn.IsEnabled = MicDeviceSelector.Items.Count > 0;
+        MicStopBtn.IsEnabled = false;
+        MicRecordBtn.IsEnabled = false;
+        MicRecordBtn.Content = "Record .wav";
+        MicRecordBtn.Background = ColorBrush("#f9e2af");
+        MicLevelBar.Value = 0;
+        MicMetricsText.Text = "";
+        MicStateBadge.Background = ColorBrush("#313244");
+        MicStateBadgeText.Foreground = ColorBrush("#a6adc8");
+        MicStateBadgeText.Text = "IDLE";
+        MicStatusText.Text = statusText;
+
+        if (!string.IsNullOrWhiteSpace(savedPath))
+            MicRecordPathText.Text = $"Saved WAV ({dataBytes / 1024.0:F1} KB): {savedPath}";
+    }
+
     // ---- Monitor selector ----
 
     private void OnMonitorListReceived(object? sender, MonitorInfoData[] monitors)
@@ -2567,6 +2800,10 @@ public partial class MainWindow : Window
         ResetRemoteDesktopUI("Remote session disconnected.", sendStopToHost: true);
         ResetTunnelsUI(sendStopToHost: true);
         ResetWebWorkspaceUI("Remote session disconnected.", sendStopToHost: true);
+        ResetMicrophoneUI("Remote session disconnected.", sendStopToHost: true);
+        MicDeviceSelector.Items.Clear();
+        MicRecordPathText.Text = "";
+        MicrophonePanel.Visibility = Visibility.Collapsed;
         RdMonitorSelector.Items.Clear();
         RdMonitorSelector.Visibility = Visibility.Collapsed;
         RemoteDesktopPanel.Visibility = Visibility.Collapsed;
@@ -2684,6 +2921,13 @@ public partial class MainWindow : Window
     {
         SetSessionTab(8);
     }
+    private void TabMicrophoneBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSessionTab(9);
+        _ = _client?.RequestMicrophoneListAsync();
+        if (!_micStreaming)
+            MicStatusText.Text = "Loading microphones...";
+    }
 
     private void SetSessionTab(int tab)
     {
@@ -2696,6 +2940,7 @@ public partial class MainWindow : Window
         RemoteDesktopPanel.Visibility = tab == 6 ? Visibility.Visible : Visibility.Collapsed;
         TunnelsPanel.Visibility       = tab == 7 ? Visibility.Visible : Visibility.Collapsed;
         WebWorkspacePanel.Visibility  = tab == 8 ? Visibility.Visible : Visibility.Collapsed;
+        MicrophonePanel.Visibility    = tab == 9 ? Visibility.Visible : Visibility.Collapsed;
 
         // Camera is stopped immediately when leaving its tab, revoking Host-side permission.
         if (tab != 5)
@@ -2705,6 +2950,12 @@ public partial class MainWindow : Window
             CameraPreviewPlaceholder.Visibility = Visibility.Visible;
             CameraFpsText.Text = "";
             CameraStatusText.Text = "Idle";
+        }
+
+        // Microphone is stopped immediately when leaving its tab, finalizing any WAV and revoking Host-side permission.
+        if (tab != 9 && _micStreaming)
+        {
+            ResetMicrophoneUI("Microphone stopped (left Microphone tab).", sendStopToHost: true);
         }
 
         // Stop stats when leaving monitor tab
@@ -2722,7 +2973,7 @@ public partial class MainWindow : Window
         }
 
         // Update tab button highlight
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn, TabWebWorkspaceBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn, TabWebWorkspaceBtn, TabMicrophoneBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             bool active = i == tab;
@@ -3273,6 +3524,7 @@ public partial class MainWindow : Window
     {
         base.OnClosed(e);
         _autoReconnecting = false;
+        _audioPlayback.Dispose();
         if (_client is not null) await _client.DisposeAsync();
     }
 }

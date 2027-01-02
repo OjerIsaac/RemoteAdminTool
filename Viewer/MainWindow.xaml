@@ -595,6 +595,10 @@
                                 Click="TabWebWorkspaceBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
                                 ToolTip="Consented Side-by-Side Web Workspace - independent browser window on Host with zero cursor/focus interference"/>
+                        <Button x:Name="TabMicrophoneBtn" Content="Microphone"
+                                Click="TabMicrophoneBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
+                                ToolTip="Consented Live Microphone Audio - requires explicit local approval on Host, with Mute/Volume/Level Meter and Save-As WAV recording"/>
                     </WrapPanel>
 
                     <ComboBox x:Name="MonitorSelector" Style="{StaticResource DarkComboBox}"
@@ -1602,6 +1606,71 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+            </DockPanel>
+
+            <!-- Consented Microphone Panel (tab 9) -->
+            <DockPanel x:Name="MicrophonePanel" Grid.Row="1" Visibility="Collapsed" Background="#11111b">
+                <Border DockPanel.Dock="Top" Background="#181825" BorderBrush="#313244"
+                        BorderThickness="0,0,0,1" Padding="12,8">
+                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Mic:" Foreground="#a6adc8" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="MicDeviceSelector" Style="{StaticResource DarkComboBox}"
+                                  MinWidth="220" MaxWidth="340" Margin="0,2,8,2"/>
+                        <Button x:Name="MicRefreshBtn" Content="Refresh" Click="MicRefreshBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11" Margin="0,2,10,2"/>
+                        <Button x:Name="MicStartBtn" Content="Start Listen" Click="MicStartBtn_Click"
+                                Style="{StaticResource SidebarButton}"
+                                Background="#a6e3a1" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                Padding="12,4" FontSize="11" Margin="0,2,6,2"/>
+                        <Button x:Name="MicStopBtn" Content="Stop" Click="MicStopBtn_Click"
+                                IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                Background="#f38ba8" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                Padding="12,4" FontSize="11" Margin="0,2,14,2"/>
+                        <Button x:Name="MicMuteBtn" Content="Mute" Click="MicMuteBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11" Margin="0,2,8,2"/>
+                        <TextBlock Text="Vol:" Foreground="#a6adc8" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <Slider x:Name="MicVolumeSlider" Minimum="0" Maximum="100" Value="100" Width="110"
+                                VerticalAlignment="Center" ValueChanged="MicVolumeSlider_ValueChanged" Margin="0,2,6,2"/>
+                        <TextBlock x:Name="MicVolumeText" Text="100%" Foreground="#cdd6f4" FontSize="11"
+                                   VerticalAlignment="Center" Width="36" Margin="0,0,12,0"/>
+                        <Button x:Name="MicRecordBtn" Content="Record .wav" Click="MicRecordBtn_Click"
+                                IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                Background="#f9e2af" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                Padding="12,4" FontSize="11" Margin="0,2,0,2"
+                                ToolTip="Choose where to save a .wav file before starting recording"/>
+                    </WrapPanel>
+                </Border>
+
+                <Grid Background="#0b0b12">
+                    <Border Background="#181825" BorderBrush="#313244" BorderThickness="1"
+                            CornerRadius="10" Padding="24" MaxWidth="560" VerticalAlignment="Center"
+                            HorizontalAlignment="Center">
+                        <StackPanel Width="480">
+                            <DockPanel Margin="0,0,0,12">
+                                <Border x:Name="MicStateBadge" DockPanel.Dock="Left"
+                                        Background="#313244" CornerRadius="4" Padding="10,3">
+                                    <TextBlock x:Name="MicStateBadgeText" Text="IDLE"
+                                               Foreground="#a6adc8" FontSize="11" FontWeight="Bold"/>
+                                </Border>
+                                <TextBlock x:Name="MicMetricsText" DockPanel.Dock="Right" Text=""
+                                           Foreground="#6c7086" FontSize="11" VerticalAlignment="Center"/>
+                            </DockPanel>
+
+                            <TextBlock Text="Consented Live Microphone"
+                                       FontSize="18" FontWeight="SemiBold" Foreground="#cdd6f4"/>
+                            <TextBlock x:Name="MicStatusText"
+                                       Text="Select a microphone and click 'Start Listen' to request explicit local Host approval."
+                                       Foreground="#a6adc8" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,16"/>
+
+                            <TextBlock Text="LIVE AUDIO LEVEL" Foreground="#6c7086" FontSize="10" FontWeight="Bold" Margin="0,0,0,6"/>
+                            <ProgressBar x:Name="MicLevelBar" Height="16" Minimum="0" Maximum="100" Value="0"
+                                         Background="#313244" Foreground="#a6e3a1" BorderThickness="0"/>
+
+                            <TextBlock x:Name="MicRecordPathText" Text=""
+                                       Foreground="#f9e2af" FontSize="11" TextWrapping="Wrap" Margin="0,14,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </DockPanel>
 
             <!-- Placeholder (no session) -->
