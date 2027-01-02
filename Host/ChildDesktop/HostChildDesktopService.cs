@@ -81,11 +81,18 @@ public sealed class HostChildDesktopService : IDisposable
         string? activeXError = null;
         bool formClosedEarly = false;
 
-        // 1. Open the visible side-by-side ChildSessionForm on the live WinForms STA UI thread
-        ChildSessionForm? form = null;
-        try
+        // 1. Open the visible side-by-side ChildSessionForm on a dedicated ApartmentState.STA thread
+        //    (COM ActiveX MsRdpClient strictly requires STA, whereas Host's async Main runs on MTA)
+        var formReadyTcs = new TaskCompletionSource<ChildSessionForm>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staThread = new Thread(() =>
         {
-            form = TrayApplicationContext.InvokeOnUiThread(() =>
+            try
+            {
+                System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
+            }
+            catch { }
+
+            try
             {
                 var f = new ChildSessionForm(clsid, operatorDisplayName, w, h);
                 f.ConnectionError += (_, err) => activeXError = err;
@@ -96,9 +103,28 @@ public sealed class HostChildDesktopService : IDisposable
                         _ = Task.Run(() => StopAsync("Stopped by local user on Host.", revokedByHost: true, notifyEnded: true));
                 };
                 f.ToggleInputRequested += (_, _) => ToggleInputEnabled();
-                f.Show();
-                return f;
-            });
+                f.Shown += (_, _) => formReadyTcs.TrySetResult(f);
+
+                System.Windows.Forms.Application.Run(f);
+            }
+            catch (Exception ex)
+            {
+                formReadyTcs.TrySetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "ChildSessionStaUi"
+        };
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+
+        ChildSessionForm? form = null;
+        try
+        {
+            using var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            openCts.CancelAfter(TimeSpan.FromSeconds(10));
+            form = await formReadyTcs.Task.WaitAsync(openCts.Token);
         }
         catch (Exception ex)
         {
@@ -503,11 +529,10 @@ public sealed class HostChildDesktopService : IDisposable
         if (form is null || form.IsDisposed) return;
         try
         {
-            TrayApplicationContext.InvokeOnUiThread(() =>
-            {
+            if (form.IsHandleCreated && form.InvokeRequired)
+                form.BeginInvoke(new Action(() => form.CloseProgrammatically()));
+            else
                 form.CloseProgrammatically();
-                return true;
-            });
         }
         catch { }
     }
@@ -517,11 +542,10 @@ public sealed class HostChildDesktopService : IDisposable
         if (form is null || form.IsDisposed) return;
         try
         {
-            TrayApplicationContext.InvokeOnUiThread(() =>
-            {
+            if (form.IsHandleCreated && form.InvokeRequired)
+                form.BeginInvoke(new Action(() => form.UpdateHeader(opName, childSid, inputEnabled)));
+            else
                 form.UpdateHeader(opName, childSid, inputEnabled);
-                return true;
-            });
         }
         catch { }
     }
