@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
@@ -7,13 +8,14 @@ namespace RemoteAdminTool.Host.ChildDesktop;
 
 /// <summary>
 /// Official Microsoft IMsTscAxEvents COM dispinterface (verified directly from mstscax.dll TypeLib).
+/// Must be public + ComVisible(true) so .NET AxHost.ConnectionPointCookie binds reliably.
 /// </summary>
 [ComImport]
 [ComVisible(true)]
 [Guid("336D5562-EFA8-482E-8CB3-C5C0FC7A7DB6")]
 [InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
 [Obfuscation(Exclude = true, ApplyToMembers = true)]
-internal interface IMsTscAxEvents
+public interface IMsTscAxEvents
 {
     [DispId(1)] void OnConnecting();
     [DispId(2)] void OnConnected();
@@ -28,10 +30,11 @@ internal interface IMsTscAxEvents
 /// vtable offset 24 = put_Property, offset 32 = get_Property.
 /// </summary>
 [ComImport]
+[ComVisible(true)]
 [Guid("302D8188-0052-4807-806A-362B628F9AC5")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 [Obfuscation(Exclude = true, ApplyToMembers = true)]
-internal interface IMsRdpExtendedSettings
+public interface IMsRdpExtendedSettings
 {
     void put_Property(
         [In, MarshalAs(UnmanagedType.BStr)] string bstrPropertyName,
@@ -255,23 +258,61 @@ internal static class ChildSessionInterop
         catch { }
 
         var (_, queryOut) = await RunScAsync("query TermService", ct);
-        if (queryOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
-            return (true, null);
+        bool running = queryOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
 
-        var (startCode, startOut) = await RunScAsync("start TermService", ct);
-        var deadline = DateTime.UtcNow.AddSeconds(6);
-        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+        if (!running)
         {
-            var (_, pollOut) = await RunScAsync("query TermService", ct);
-            if (pollOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
-                return (true, null);
-            await Task.Delay(250, ct);
+            var (startCode, startOut) = await RunScAsync("start TermService", ct);
+            var deadline = DateTime.UtcNow.AddSeconds(6);
+            while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+            {
+                var (_, pollOut) = await RunScAsync("query TermService", ct);
+                if (pollOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                {
+                    running = true;
+                    break;
+                }
+                await Task.Delay(250, ct);
+            }
+
+            if (!running)
+            {
+                var detail = string.IsNullOrWhiteSpace(startOut) ? $"sc exit {startCode}" : startOut.Trim().Replace("\r", " ").Replace("\n", " ");
+                if (detail.Length > 180) detail = detail[..180];
+                return (false,
+                    $"Could not start Remote Desktop Services (TermService) required for Child Sessions ({detail}). Ensure Host is running as Administrator.");
+            }
         }
 
-        var detail = string.IsNullOrWhiteSpace(startOut) ? $"sc exit {startCode}" : startOut.Trim().Replace("\r", " ").Replace("\n", " ");
-        if (detail.Length > 180) detail = detail[..180];
-        return (false,
-            $"Could not start Remote Desktop Services (TermService) required for Child Sessions ({detail}). Ensure Host is running as Administrator.");
+        // If fDenyTSConnections is 1 (Remote Desktop off), enable local loopback RDP via WMI
+        // with ModifyFirewallException = 0 so external Firewall port 3389 remains closed.
+        TryEnableLocalRdpLoopbackIfDenied();
+        return (true, null);
+    }
+
+    private static void TryEnableLocalRdpLoopbackIfDenied()
+    {
+        try
+        {
+            using var tsKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server");
+            if (tsKey?.GetValue("fDenyTSConnections") is int deny && deny == 0)
+                return;
+
+            var scope = new ManagementScope(@"\\.\root\cimv2\TerminalServices");
+            scope.Connect();
+            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM Win32_TerminalServiceSetting"));
+            foreach (ManagementObject obj in searcher.Get())
+            {
+                using (obj)
+                {
+                    obj.InvokeMethod("SetAllowTSConnections", [1, 0]);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ChildDesktop] WMI SetAllowTSConnections warning: {ex.Message}");
+        }
     }
 
     private static async Task<(int ExitCode, string Output)> RunScAsync(string arguments, CancellationToken ct)

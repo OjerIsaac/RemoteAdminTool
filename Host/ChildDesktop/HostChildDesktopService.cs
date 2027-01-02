@@ -169,9 +169,10 @@ public sealed class HostChildDesktopService : IDisposable
 
         if (childWinSessionId == 0)
         {
+            string diag = GetFormDiagnosticsSafely(form);
             CloseFormSafely(form);
             return (false,
-                "Windows Child Session did not start within 15 seconds. Ensure this Windows account has a password set (not passwordless/PIN-only without password auth) and Group Policy allows Child Sessions.",
+                $"Windows Child Session did not start within 15 seconds. Ensure this Windows account has a password set and Group Policy allows Child Sessions. [Diag: {diag}]",
                 0, 0, 0);
         }
 
@@ -533,6 +534,21 @@ public sealed class HostChildDesktopService : IDisposable
         if (proc is null) return -1;
         proc.WaitForExit(5000);
         return proc.ExitCode;
+    }
+
+    private static string GetFormDiagnosticsSafely(ChildSessionForm? form)
+    {
+        if (form is null || form.IsDisposed) return "form-disposed";
+        try
+        {
+            if (form.IsHandleCreated && form.InvokeRequired)
+                return (string)form.Invoke(new Func<string>(() => form.GetConnectionDiagnostics()));
+            return form.GetConnectionDiagnostics();
+        }
+        catch (Exception ex)
+        {
+            return $"diag-invoke-err:{ex.Message}";
+        }
     }
 
     private static void CloseFormSafely(ChildSessionForm? form)

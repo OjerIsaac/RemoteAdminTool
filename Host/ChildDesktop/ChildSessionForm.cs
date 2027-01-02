@@ -10,10 +10,12 @@ namespace RemoteAdminTool.Host.ChildDesktop;
 /// (C:\Windows\System32\mstscax.dll). Zero external COM PIA or NuGet dependencies.
 /// </summary>
 [Obfuscation(Exclude = true, ApplyToMembers = true)]
-internal sealed class MsRdpClientAxHost : AxHost
+public sealed class MsRdpClientAxHost : AxHost
 {
     private ConnectionPointCookie? _cookie;
     private MsTscAxEventSink? _sink;
+
+    public string SinkStatus { get; private set; } = "NotCreated";
 
     public event EventHandler? Connected;
     public event EventHandler? LoginCompleted;
@@ -36,10 +38,16 @@ internal sealed class MsRdpClientAxHost : AxHost
             {
                 _sink = new MsTscAxEventSink(this);
                 _cookie = new ConnectionPointCookie(ocx, _sink, typeof(IMsTscAxEvents));
+                SinkStatus = "OK";
+            }
+            else
+            {
+                SinkStatus = "OcxNull";
             }
         }
         catch (Exception ex)
         {
+            SinkStatus = $"ERR:{ex.GetType().Name}:{ex.Message}";
             Console.WriteLine($"[ChildDesktop] IMsTscAxEvents sink attach warning: {ex.Message}");
         }
     }
@@ -54,7 +62,7 @@ internal sealed class MsRdpClientAxHost : AxHost
     [ComVisible(true)]
     [ClassInterface(ClassInterfaceType.None)]
     [Obfuscation(Exclude = true, ApplyToMembers = true)]
-    private sealed class MsTscAxEventSink : IMsTscAxEvents
+    public sealed class MsTscAxEventSink : IMsTscAxEvents
     {
         private readonly MsRdpClientAxHost _owner;
 
@@ -92,6 +100,7 @@ internal sealed class ChildSessionForm : Form
     private bool _retriedWithoutCredSsp;
     private bool _loginCompleted;
     private int? _lastLogonError;
+    private int? _lastDisconnectCode;
 
     public event EventHandler? StopRequested;
     public event EventHandler? ToggleInputRequested;
@@ -269,9 +278,10 @@ internal sealed class ChildSessionForm : Form
                 return;
             }
 
-            // 2. Bind to local loopback (MsRdpClient10/11 rejects empty string "" with E_INVALIDARG)
+            // 2. Bind to local loopback and current Windows user
             step = "SetServer";
             SetComProp(ocx, "Server", "localhost");
+            TrySetComProp(ocx, "UserName", Environment.UserName);
 
             step = "SetDesktopSize";
             TrySetComProp(ocx, "DesktopWidth", _targetWidth);
@@ -332,6 +342,7 @@ internal sealed class ChildSessionForm : Form
 
     private void OnRdpDisconnected(object? sender, int discReason)
     {
+        _lastDisconnectCode = discReason;
         if (IsDisposed || _allowProgrammaticClose) return;
 
         if (_loginCompleted)
@@ -341,7 +352,7 @@ internal sealed class ChildSessionForm : Form
         }
 
         // Automatic one-time fallback for non-NLA / CredSSP mismatch setups
-        if (!_retriedWithoutCredSsp && discReason is 2825 or 2055 or 3080 or 2308)
+        if (!_retriedWithoutCredSsp && discReason is 2825 or 2055 or 3080 or 2308 or 516)
         {
             _retriedWithoutCredSsp = true;
             _enableCredSsp = false;
@@ -358,6 +369,37 @@ internal sealed class ChildSessionForm : Form
             : "";
 
         ConnectionError?.Invoke(this, $"Windows Child Session disconnected (code {discReason}{logonNote}): {desc}{hint}");
+    }
+
+    public string GetConnectionDiagnostics()
+    {
+        try
+        {
+            var ocx = _rdpHost.GetRdpOcx();
+            var conn = ocx is not null ? GetComProp(ocx, "Connected")?.ToString() ?? "null" : "ocx-null";
+            var ext = ocx is not null ? GetComProp(ocx, "ExtendedDisconnectReason")?.ToString() ?? "null" : "ocx-null";
+            string childProp = "n/a";
+            if (ocx is IMsRdpExtendedSettings extSettings)
+            {
+                try
+                {
+                    extSettings.get_Property("ConnectToChildSession", out var val);
+                    childProp = val?.ToString() ?? "null";
+                }
+                catch (Exception ex)
+                {
+                    childProp = $"err:{ex.HResult:X8}";
+                }
+            }
+
+            bool wtsOk = ChildSessionInterop.WTSIsChildSessionsEnabled(out bool wtsEnabled);
+            string desc = _lastDisconnectCode.HasValue ? GetRdpErrorDescription(_lastDisconnectCode.Value) : "";
+            return $"Conn={conn}, ChildProp={childProp}, WtsEn={wtsOk}/{wtsEnabled}, Ext={ext}, Sink={_rdpHost.SinkStatus}, Disc={_lastDisconnectCode?.ToString() ?? "none"}, Logon={_lastLogonError?.ToString() ?? "none"}{(string.IsNullOrEmpty(desc) ? "" : $", Desc={desc}")}";
+        }
+        catch (Exception ex)
+        {
+            return $"DiagErr={ex.Message}, Sink={_rdpHost.SinkStatus}";
+        }
     }
 
     private string GetRdpErrorDescription(int discReason)
