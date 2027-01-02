@@ -595,6 +595,10 @@
                                 Click="TabWebWorkspaceBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
                                 ToolTip="Consented Side-by-Side Web Workspace - independent browser window on Host with zero cursor/focus interference"/>
+                        <Button x:Name="TabChildDesktopBtn" Content="Child Desktop"
+                                Click="TabChildDesktopBtn_Click"
+                                Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
+                                ToolTip="Consented Side-by-Side Windows Child Desktop - independent full Windows session for native apps (requires Windows Pro/Enterprise/Server)"/>
                     </WrapPanel>
 
                     <ComboBox x:Name="MonitorSelector" Style="{StaticResource DarkComboBox}"
@@ -1597,6 +1601,90 @@
                                        HorizontalAlignment="Center"/>
                             <TextBlock x:Name="WebWsPlaceholderSubtitle"
                                        Text="Opens a visible browser window on the right side of the Host screen after explicit local approval. Your clicks and typing run independently inside that window without moving the Host user's mouse or interrupting their work."
+                                       FontSize="12" Foreground="#6c7086" TextWrapping="Wrap"
+                                       TextAlignment="Center" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </DockPanel>
+
+            <!-- Consented Side-by-Side Child Desktop Panel (tab 9 - Windows Child Session) -->
+            <DockPanel x:Name="ChildDesktopPanel" Grid.Row="1" Visibility="Collapsed" Background="#11111b">
+                <!-- Control Bar -->
+                <Border DockPanel.Dock="Top" Background="#181825" BorderBrush="#313244"
+                        BorderThickness="0,0,0,1" Padding="10,8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="ChildDesktopLaunchBtn" Content="🖥️ Launch Child Desktop"
+                                        Click="ChildDesktopLaunchBtn_Click"
+                                        Style="{StaticResource SidebarButton}"
+                                        Background="#a6e3a1" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                        Padding="12,4" Margin="0,0,8,0" FontSize="11"/>
+                                <Button x:Name="ChildDesktopStopBtn" Content="Stop Child Desktop"
+                                        Click="ChildDesktopStopBtn_Click"
+                                        IsEnabled="False" Style="{StaticResource SidebarButton}"
+                                        Background="#f38ba8" Foreground="#1e1e2e" FontWeight="SemiBold"
+                                        Padding="12,4" Margin="0,0,10,0" FontSize="11"/>
+                            </StackPanel>
+
+                            <TextBlock x:Name="ChildDesktopFpsText" DockPanel.Dock="Right" Text=""
+                                       Foreground="#6c7086" FontSize="10" VerticalAlignment="Center"/>
+
+                            <TextBlock Text="Independent Windows Child Session (Pro / Enterprise / Server). Runs native Windows apps without moving the Host user's cursor."
+                                       Foreground="#a6adc8" FontSize="11" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+
+                        <DockPanel Grid.Row="1" Margin="0,6,0,0">
+                            <Border x:Name="ChildDesktopModeBadge" DockPanel.Dock="Left"
+                                    Background="#313244" CornerRadius="4" Padding="8,2" Margin="0,0,10,0">
+                                <TextBlock x:Name="ChildDesktopModeBadgeText" Text="IDLE"
+                                           Foreground="#a6adc8" FontSize="10" FontWeight="Bold"/>
+                            </Border>
+                            <TextBlock x:Name="ChildDesktopStatusText"
+                                       Text="Click 'Launch Child Desktop' to request explicit local Host approval. Requires Windows 10/11 Pro/Enterprise/Server and a password-protected Windows account."
+                                       Foreground="#a6adc8" FontSize="11" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Interactive Child Desktop Viewport -->
+                <Border x:Name="ChildDesktopViewportHost" Background="#0b0b12" Focusable="True"
+                        FocusVisualStyle="{x:Null}"
+                        PreviewKeyDown="ChildDesktopViewport_PreviewKeyDown"
+                        PreviewKeyUp="ChildDesktopViewport_PreviewKeyUp">
+                    <Grid>
+                        <Image x:Name="ChildDesktopPreviewImage" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               MouseMove="ChildDesktopPreviewImage_MouseMove"
+                               MouseDown="ChildDesktopPreviewImage_MouseDown"
+                               MouseUp="ChildDesktopPreviewImage_MouseUp"
+                               MouseWheel="ChildDesktopPreviewImage_MouseWheel"
+                               MouseLeave="ChildDesktopPreviewImage_MouseLeave"/>
+
+                        <Canvas x:Name="ChildDesktopCursorCanvas" IsHitTestVisible="False">
+                            <Ellipse x:Name="ChildDesktopCursorDot" Width="10" Height="10"
+                                     Fill="#a6e3a1" Stroke="#1e1e2e" StrokeThickness="1.5"
+                                     Visibility="Collapsed"/>
+                        </Canvas>
+
+                        <StackPanel x:Name="ChildDesktopPlaceholderOverlay"
+                                    IsHitTestVisible="False"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    MaxWidth="560">
+                            <TextBlock x:Name="ChildDesktopPlaceholderTitle"
+                                       Text="Side-by-Side Child Desktop"
+                                       FontSize="20" FontWeight="SemiBold" Foreground="#a6e3a1"
+                                       HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="ChildDesktopPlaceholderSubtitle"
+                                       Text="Opens a visible Windows Child Session on the right half of the Host screen after explicit local approval. Run any installed native Windows app (Word, VS Code, Slack, Chrome) with 100% independent mouse and keyboard input. Note: Windows Server + RDS CAL is required for commercial multi-user licensing."
                                        FontSize="12" Foreground="#6c7086" TextWrapping="Wrap"
                                        TextAlignment="Center" Margin="0,8,0,0"/>
                         </StackPanel>

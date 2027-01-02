@@ -114,6 +114,15 @@ public enum MessageType : byte
     WebWorkspaceInput    = 145, // Viewer -> Relay -> Host: independent mouse/keyboard event dispatched via CDP
     WebWorkspaceCommand  = 146, // Viewer -> Relay -> Host: Navigate, Back, Forward, Reload, Resize, ClearProfile
     WebWorkspaceStatus   = 147, // Host -> Relay -> Viewer: current URL, page title, input enabled/paused, viewport size
+
+    // ---- Consented Side-by-Side Child Desktop (Windows Child Session via WTS + MsRdpClient) ----
+    ChildDesktopRequest  = 150, // Viewer -> Relay -> Host: request explicit local approval for visible side-by-side Windows Child Session
+    ChildDesktopApproval = 151, // Host -> Relay -> Viewer: explicit local approval bound to SessionId + OperatorId + ChildWindowsSessionId
+    ChildDesktopDenial   = 152, // Host -> Relay -> Viewer: explicit denial or unsupported Windows edition/policy diagnostic
+    ChildDesktopStop     = 153, // Either direction: cleanly log off Child Session or Host revocation
+    ChildDesktopFrame    = 154, // Host -> Relay -> Viewer: binary framed JPEG desktop frame from Child Session N
+    ChildDesktopInput    = 155, // Viewer -> Relay -> Host: independent mouse/keyboard input injected inside Child Session N only
+    ChildDesktopStatus   = 156, // Host -> Relay -> Viewer: live state, input enabled/paused, ChildWindowsSessionId, dimensions
 }
 
 public readonly record struct MouseMoveMessage(int X, int Y);

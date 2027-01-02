@@ -18,6 +18,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _stopRemoteDesktopItem;
     private readonly ToolStripMenuItem _stopTunnelsItem;
     private readonly ToolStripMenuItem _stopWebWorkspaceItem;
+    private readonly ToolStripMenuItem _stopChildDesktopItem;
     private readonly ToolStripMenuItem _stopCameraItem;
     private RemoteDesktopBannerForm? _remoteDesktopBanner;
     private WebWorkspaceBannerForm? _webWorkspaceBanner;
@@ -37,6 +38,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     public event EventHandler? StopTunnelsRequested;
     public event EventHandler? StopWebWorkspaceRequested;
     public event EventHandler? ToggleWebWorkspaceInputRequested;
+    public event EventHandler? StopChildDesktopRequested;
 
     public TrayApplicationContext()
     {
@@ -66,6 +68,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _stopWebWorkspaceItem = new ToolStripMenuItem("Stop Active Web Workspace") { Enabled = false };
         _stopWebWorkspaceItem.Click += (_, _) => StopWebWorkspaceRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_stopWebWorkspaceItem);
+
+        _stopChildDesktopItem = new ToolStripMenuItem("Stop Active Child Desktop") { Enabled = false };
+        _stopChildDesktopItem.Click += (_, _) => StopChildDesktopRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(_stopChildDesktopItem);
 
         _stopCameraItem = new ToolStripMenuItem("Stop camera streaming") { Enabled = false };
         _stopCameraItem.Click += (_, _) => StopCameraRequested?.Invoke(this, EventArgs.Empty);
@@ -154,6 +160,18 @@ public sealed class TrayApplicationContext : ApplicationContext
                     _webWorkspaceBanner.HideForInactiveSession();
                 SetStatus("viewer connected");
             }
+        });
+    }
+
+    public void SetChildDesktopState(bool isActive, int childWindowsSessionId, bool inputEnabled)
+    {
+        RunOnUi(() =>
+        {
+            _stopChildDesktopItem.Enabled = isActive;
+            if (isActive)
+                SetStatus(inputEnabled ? $"CHILD DESKTOP ACTIVE (#{childWindowsSessionId})" : $"CHILD DESKTOP PAUSED (#{childWindowsSessionId})");
+            else
+                SetStatus("viewer connected");
         });
     }
 

@@ -51,6 +51,10 @@ public sealed class HostAgent
     private readonly RemoteAdminTool.Host.WebWorkspace.HostWebWorkspaceService _webWorkspace = new();
     private readonly SemaphoreSlim _webWorkspaceRequestGate = new(1, 1);
 
+    // Consented Side-by-Side Child Desktop (visible Windows Child Session via WTS + MsRdpClient + Named Pipe)
+    private readonly RemoteAdminTool.Host.ChildDesktop.HostChildDesktopService _childDesktop = new();
+    private readonly SemaphoreSlim _childDesktopRequestGate = new(1, 1);
+
     private bool _silentMode; // runtime toggle - only effective when _allowRemoteSilentMode is true
     private volatile bool _inActiveSession;
     private volatile bool _streamScreenFrames = true;
@@ -77,6 +81,7 @@ public sealed class HostAgent
     public event EventHandler<(RemoteDesktopAccessMode Mode, string? OperatorDisplayName, string? SharedWindowTitle)>? RemoteDesktopStateChanged;
     public event EventHandler<int>? TunnelsStateChanged;
     public event EventHandler<(bool IsActive, string? OperatorDisplayName, string? CurrentUrl, bool InputEnabled)>? WebWorkspaceStateChanged;
+    public event EventHandler<(bool IsActive, string? OperatorDisplayName, int ChildWindowsSessionId, bool InputEnabled)>? ChildDesktopStateChanged;
 
     private sealed class WinFormsRemoteDesktopConsentPrompter : RemoteAdminTool.Host.RemoteDesktop.IRemoteDesktopConsentPrompter
     {
@@ -111,6 +116,7 @@ public sealed class HostAgent
         _remoteDesktopInput = new RemoteAdminTool.Host.RemoteDesktop.RemoteDesktopInputController(
             new RemoteAdminTool.Host.RemoteDesktop.Win32RemoteDesktopInputSink(_input));
         _webWorkspace.StateChanged += (_, state) => WebWorkspaceStateChanged?.Invoke(this, state);
+        _childDesktop.StateChanged += (_, state) => ChildDesktopStateChanged?.Invoke(this, state);
     }
 
     /// <summary>
@@ -377,6 +383,7 @@ public sealed class HostAgent
         StopRemoteDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         StopAllTunnelsLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         StopWebWorkspaceLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
+        StopChildDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         CleanupIncomingUploads();
 
         try { await Task.WhenAll(sendTask, receiveTask); }
@@ -935,6 +942,18 @@ public sealed class HostAgent
 
                 case MessageType.WebWorkspaceCommand:
                     _ = Task.Run(() => HandleWebWorkspaceCommandAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.ChildDesktopRequest:
+                    _ = Task.Run(() => HandleChildDesktopRequestAsync(payload, ct), ct);
+                    break;
+
+                case MessageType.ChildDesktopStop:
+                    HandleChildDesktopStopFromViewer(payload);
+                    break;
+
+                case MessageType.ChildDesktopInput:
+                    _ = Task.Run(() => HandleChildDesktopInputAsync(payload, ct), ct);
                     break;
 
                 case MessageType.Heartbeat:
@@ -1782,6 +1801,191 @@ public sealed class HostAgent
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Console.WriteLine($"[WebWorkspace] Send {type} error: {ex.Message}");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CONSENTED SIDE-BY-SIDE CHILD DESKTOP (Windows Child Session via WTS + MsRdpClient)
+    // -------------------------------------------------------------------------
+
+    /// <summary>Local window/tray action: immediately closes and logs off the Child Session.</summary>
+    public void RevokeChildDesktop(string reason = "Stopped by local user on Host.")
+    {
+        StopChildDesktopLocal(reason, revokedByHost: true, notifyViewer: true);
+    }
+
+    private void StopChildDesktopLocal(string reason, bool revokedByHost, bool notifyViewer)
+    {
+        var activeId = _childDesktop.ActiveSessionIdString;
+        bool wasActive = _childDesktop.IsActive;
+        _ = Task.Run(async () =>
+        {
+            await _childDesktop.StopAsync(reason, revokedByHost, notifyEnded: false);
+            if (notifyViewer && wasActive && _stream is not null)
+            {
+                var stopMsg = new ChildDesktopStopMessage(
+                    ChildDesktopProtocol.ProtocolVersion,
+                    activeId,
+                    reason,
+                    revokedByHost);
+                await SendChildDesktopPayloadAsync(MessageType.ChildDesktopStop, stopMsg, CancellationToken.None);
+            }
+        });
+    }
+
+    private async Task HandleChildDesktopRequestAsync(byte[] payload, CancellationToken ct)
+    {
+        if (!await _childDesktopRequestGate.WaitAsync(0, ct))
+        {
+            var busy = new ChildDesktopDenialMessage(
+                ChildDesktopProtocol.ProtocolVersion,
+                Guid.Empty.ToString("D"),
+                "Another Child Desktop approval prompt is already open on the Host.");
+            await SendChildDesktopPayloadAsync(MessageType.ChildDesktopDenial, busy, ct);
+            return;
+        }
+
+        try
+        {
+            var req = JsonSerializer.Deserialize<ChildDesktopRequestMessage>(payload);
+            var (valid, err) = ChildDesktopProtocol.ValidateRequest(req);
+            if (!valid || !Guid.TryParse(req.SessionId, out var sessionGuid))
+            {
+                await SendChildDesktopPayloadAsync(MessageType.ChildDesktopDenial, new ChildDesktopDenialMessage(
+                    ChildDesktopProtocol.ProtocolVersion, req.SessionId, err ?? "Invalid Child Desktop request."), ct);
+                return;
+            }
+
+            bool interactive = _interactiveCameraConsentAvailable && Environment.UserInteractive;
+            var opDisplay = string.IsNullOrWhiteSpace(req.OperatorDisplayName) ? req.OperatorId : req.OperatorDisplayName;
+
+            bool approved = ConsentDialog.RequestChildDesktopConsent(opDisplay, req.OperatorId, interactive);
+            Console.WriteLine($"[ChildDesktop] Permission {(approved ? "APPROVED" : "DENIED")} (Operator={req.OperatorId})");
+
+            if (!approved)
+            {
+                await SendChildDesktopPayloadAsync(MessageType.ChildDesktopDenial, new ChildDesktopDenialMessage(
+                    ChildDesktopProtocol.ProtocolVersion,
+                    req.SessionId,
+                    interactive
+                        ? "Local user denied the Child Desktop request."
+                        : "Child Desktop requires explicit local approval on an interactive desktop and is disabled in Windows Service mode."), ct);
+                return;
+            }
+
+            var (started, startErr, childWinSessionId, width, height) = await _childDesktop.StartAsync(
+                sessionGuid,
+                req.OperatorId,
+                opDisplay,
+                req.Width,
+                req.Height,
+                sendFrameAsync: SendChildDesktopFrameBytesAsync,
+                sendStatusAsync: (statusMsg, token) => SendChildDesktopPayloadAsync(MessageType.ChildDesktopStatus, statusMsg, token),
+                onEnded: (reason, revokedByHost) =>
+                {
+                    if (_stream is not null)
+                    {
+                        var stopMsg = new ChildDesktopStopMessage(
+                            ChildDesktopProtocol.ProtocolVersion,
+                            req.SessionId,
+                            reason,
+                            revokedByHost);
+                        _ = Task.Run(() => SendChildDesktopPayloadAsync(MessageType.ChildDesktopStop, stopMsg, CancellationToken.None));
+                    }
+                },
+                ct: ct);
+
+            if (!started)
+            {
+                await SendChildDesktopPayloadAsync(MessageType.ChildDesktopDenial, new ChildDesktopDenialMessage(
+                    ChildDesktopProtocol.ProtocolVersion,
+                    req.SessionId,
+                    startErr ?? "Could not start Windows Child Session on Host."), ct);
+                return;
+            }
+
+            await SendChildDesktopPayloadAsync(MessageType.ChildDesktopApproval, new ChildDesktopApprovalMessage(
+                ChildDesktopProtocol.ProtocolVersion,
+                req.SessionId,
+                req.OperatorId,
+                childWinSessionId,
+                width,
+                height), ct);
+
+            await SendChildDesktopPayloadAsync(MessageType.ChildDesktopStatus, new ChildDesktopStatusMessage(
+                ChildDesktopProtocol.ProtocolVersion,
+                req.SessionId,
+                IsActive: true,
+                InputEnabled: true,
+                ChildWindowsSessionId: childWinSessionId,
+                Width: width,
+                Height: height,
+                Message: $"Child Desktop active (Windows Session #{childWinSessionId}) - independent native apps ready."), ct);
+
+            // Start streaming ONLY after approval has been transmitted
+            _childDesktop.StartStreaming();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ChildDesktop] Request error: {ex.Message}");
+        }
+        finally
+        {
+            _childDesktopRequestGate.Release();
+        }
+    }
+
+    private void HandleChildDesktopStopFromViewer(byte[] payload)
+    {
+        string reason = "Stopped by Viewer.";
+        try
+        {
+            var stop = JsonSerializer.Deserialize<ChildDesktopStopMessage>(payload);
+            if (!string.IsNullOrWhiteSpace(stop.Reason)) reason = stop.Reason;
+        }
+        catch { }
+
+        StopChildDesktopLocal(reason, revokedByHost: false, notifyViewer: false);
+    }
+
+    private async Task HandleChildDesktopInputAsync(byte[] payload, CancellationToken ct)
+    {
+        try
+        {
+            var input = JsonSerializer.Deserialize<ChildDesktopInputMessage>(payload);
+            await _childDesktop.ApplyInputAsync(input, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[ChildDesktop] Input error: {ex.Message}");
+        }
+    }
+
+    private async Task SendChildDesktopFrameBytesAsync(byte[] framePayload, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null || !_inActiveSession) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, MessageType.ChildDesktopFrame, framePayload, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[ChildDesktop] Frame send error: {ex.Message}");
+        }
+    }
+
+    private async Task SendChildDesktopPayloadAsync<T>(MessageType type, T msg, CancellationToken ct)
+    {
+        var stream = _stream;
+        if (stream is null) return;
+        try
+        {
+            await MessageFraming.WriteFrameAsync(stream, type, JsonSerializer.SerializeToUtf8Bytes(msg), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[ChildDesktop] Send {type} error: {ex.Message}");
         }
     }
 

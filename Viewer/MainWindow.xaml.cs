@@ -48,6 +48,17 @@ public partial class MainWindow : Window
     private DateTime _webWsLastMouseMoveUtc = DateTime.MinValue;
     private DateTime _webWsFpsWindowUtc = DateTime.UtcNow;
     private int _webWsFramesInWindow;
+
+    // Consented Side-by-Side Child Desktop (Windows Child Session) state
+    private string? _childDesktopSessionId;
+    private bool _childDesktopActive;
+    private bool _childDesktopInputEnabled = true;
+    private int _childDesktopWidth = 1024;
+    private int _childDesktopHeight = 720;
+    private int _childDesktopWindowsSessionId;
+    private DateTime _childDesktopLastMouseMoveUtc = DateTime.MinValue;
+    private DateTime _childDesktopFpsWindowUtc = DateTime.UtcNow;
+    private int _childDesktopFramesInWindow;
     private sealed record CameraFormatOption(CameraFormatData Format)
     {
         public string Label => $"{Format.Width} × {Format.Height} @ {Format.Fps} FPS ({Format.SubType})";
@@ -190,6 +201,11 @@ public partial class MainWindow : Window
         _client.WebWorkspaceStopReceived += OnWebWorkspaceStopReceived;
         _client.WebWorkspaceFrameReceived += OnWebWorkspaceFrameReceived;
         _client.WebWorkspaceStatusReceived += OnWebWorkspaceStatusReceived;
+        _client.ChildDesktopApprovalReceived += OnChildDesktopApprovalReceived;
+        _client.ChildDesktopDenialReceived += OnChildDesktopDenialReceived;
+        _client.ChildDesktopStopReceived += OnChildDesktopStopReceived;
+        _client.ChildDesktopFrameReceived += OnChildDesktopFrameReceived;
+        _client.ChildDesktopStatusReceived += OnChildDesktopStatusReceived;
 
         _tunnelService.ConfigureTransport(
             sendOpen: msg => _client is not null ? _client.SendTunnelConnOpenAsync(msg) : Task.CompletedTask,
@@ -2363,6 +2379,339 @@ public partial class MainWindow : Window
         _ => null
     };
 
+    // ---- Consented Side-by-Side Child Desktop (Windows Child Session) ----
+
+    private async void ChildDesktopLaunchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || _activeSessionMachineId is null) return;
+
+        if (!string.IsNullOrWhiteSpace(_childDesktopSessionId) && _childDesktopActive)
+            await _client.StopChildDesktopAsync(_childDesktopSessionId, "Restarting Child Desktop.");
+
+        _childDesktopSessionId = Guid.NewGuid().ToString("D");
+        _childDesktopActive = false;
+        _childDesktopInputEnabled = true;
+        _childDesktopWindowsSessionId = 0;
+        ChildDesktopPreviewImage.Source = null;
+        ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
+        ChildDesktopPlaceholderOverlay.Visibility = Visibility.Visible;
+        ChildDesktopPlaceholderTitle.Text = "Waiting for Local Approval on Host...";
+        ChildDesktopPlaceholderSubtitle.Text = "The local Host user must click Yes to launch the visible side-by-side Windows Child Desktop.";
+        SetChildDesktopControls(pending: true, active: false, inputEnabled: true,
+            statusText: "Waiting for local Host user to approve Child Desktop...");
+
+        await _client.RequestChildDesktopAsync(_childDesktopSessionId, 1024, 720);
+    }
+
+    private async void ChildDesktopStopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is not null && !string.IsNullOrWhiteSpace(_childDesktopSessionId))
+            await _client.StopChildDesktopAsync(_childDesktopSessionId, "Stopped by Viewer.");
+
+        ResetChildDesktopUI("Child Desktop stopped by Viewer.", sendStopToHost: false);
+    }
+
+    private void OnChildDesktopApprovalReceived(object? sender, ChildDesktopApprovalMessage app)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _childDesktopSessionId = app.SessionId;
+            _childDesktopActive = true;
+            _childDesktopInputEnabled = true;
+            _childDesktopWindowsSessionId = app.ChildWindowsSessionId;
+            _childDesktopWidth = Math.Max(640, app.Width);
+            _childDesktopHeight = Math.Max(480, app.Height);
+            _childDesktopFpsWindowUtc = DateTime.UtcNow;
+            _childDesktopFramesInWindow = 0;
+
+            ChildDesktopPlaceholderTitle.Text = $"Connected (Windows Session #{app.ChildWindowsSessionId}) - Loading Desktop...";
+            ChildDesktopPlaceholderSubtitle.Text = "Receiving live frames from the independent Child Session...";
+            ChildDesktopFpsText.Text = $"{_childDesktopWidth}x{_childDesktopHeight} · Connecting...";
+
+            SetChildDesktopControls(pending: false, active: true, inputEnabled: true,
+                statusText: $"Approved! Child Desktop active (Session #{app.ChildWindowsSessionId}, {_childDesktopWidth}x{_childDesktopHeight}) - click viewport to interact independently.");
+        });
+    }
+
+    private void OnChildDesktopDenialReceived(object? sender, ChildDesktopDenialMessage denial)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _childDesktopSessionId = null;
+            _childDesktopActive = false;
+            ChildDesktopPreviewImage.Source = null;
+            ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
+            ChildDesktopPlaceholderOverlay.Visibility = Visibility.Visible;
+            ChildDesktopPlaceholderTitle.Text = "Child Desktop Unavailable / Denied";
+            ChildDesktopPlaceholderSubtitle.Text = denial.Reason;
+            SetChildDesktopControls(pending: false, active: false, inputEnabled: false, statusText: denial.Reason);
+        });
+    }
+
+    private void OnChildDesktopStopReceived(object? sender, ChildDesktopStopMessage stop)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var msg = string.IsNullOrWhiteSpace(stop.Reason)
+                ? (stop.RevokedByHost ? "Child Desktop was closed by the local Host user." : "Child Desktop stopped.")
+                : stop.Reason;
+            ResetChildDesktopUI(msg, sendStopToHost: false);
+        });
+    }
+
+    private void OnChildDesktopStatusReceived(object? sender, ChildDesktopStatusMessage status)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!_childDesktopActive || !string.Equals(_childDesktopSessionId, status.SessionId, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _childDesktopInputEnabled = status.InputEnabled;
+            if (status.ChildWindowsSessionId > 0) _childDesktopWindowsSessionId = status.ChildWindowsSessionId;
+            if (status.Width > 0 && status.Height > 0)
+            {
+                _childDesktopWidth = status.Width;
+                _childDesktopHeight = status.Height;
+            }
+
+            SetChildDesktopControls(
+                pending: false,
+                active: status.IsActive,
+                inputEnabled: status.InputEnabled,
+                statusText: status.Message ?? (status.InputEnabled
+                    ? $"Child Desktop live (Session #{_childDesktopWindowsSessionId}) - independent native apps active"
+                    : $"Input paused by Host user (View Only) - Session #{_childDesktopWindowsSessionId}"));
+        });
+    }
+
+    private void OnChildDesktopFrameReceived(object? sender, byte[] payload)
+    {
+        if (!_childDesktopActive) return;
+        if (!ChildDesktopFrameCodec.TryUnpack(payload, out var sid, out int w, out int h, out var jpegSpan))
+            return;
+        if (!string.Equals(_childDesktopSessionId, sid.ToString("D"), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var jpegCopy = jpegSpan.ToArray();
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_childDesktopActive) return;
+            try
+            {
+                _childDesktopWidth = w;
+                _childDesktopHeight = h;
+
+                using var ms = new MemoryStream(jpegCopy);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+
+                ChildDesktopPreviewImage.Source = bmp;
+                ChildDesktopPlaceholderOverlay.Visibility = Visibility.Collapsed;
+
+                _childDesktopFramesInWindow++;
+                if (string.IsNullOrEmpty(ChildDesktopFpsText.Text) || ChildDesktopFpsText.Text.Contains("Connecting"))
+                    ChildDesktopFpsText.Text = $"{w}x{h} · Live";
+                var elapsed = (DateTime.UtcNow - _childDesktopFpsWindowUtc).TotalSeconds;
+                if (elapsed >= 1.5)
+                {
+                    var fps = _childDesktopFramesInWindow / elapsed;
+                    ChildDesktopFpsText.Text = $"{w}x{h} · {fps:F1} fps";
+                    _childDesktopFramesInWindow = 0;
+                    _childDesktopFpsWindowUtc = DateTime.UtcNow;
+                }
+            }
+            catch { }
+        }));
+    }
+
+    private void SetChildDesktopControls(bool pending, bool active, bool inputEnabled, string statusText)
+    {
+        ChildDesktopLaunchBtn.IsEnabled = !pending && !active;
+        ChildDesktopStopBtn.IsEnabled = pending || active;
+        ChildDesktopStatusText.Text = statusText;
+
+        if (active && inputEnabled)
+        {
+            ChildDesktopModeBadge.Background = ColorBrush("#1f3a2e");
+            ChildDesktopModeBadgeText.Foreground = ColorBrush("#a6e3a1");
+            ChildDesktopModeBadgeText.Text = $"LIVE · SESSION #{_childDesktopWindowsSessionId}";
+        }
+        else if (active && !inputEnabled)
+        {
+            ChildDesktopModeBadge.Background = ColorBrush("#243652");
+            ChildDesktopModeBadgeText.Foreground = ColorBrush("#89b4fa");
+            ChildDesktopModeBadgeText.Text = "PAUSED BY HOST (VIEW ONLY)";
+        }
+        else if (pending)
+        {
+            ChildDesktopModeBadge.Background = ColorBrush("#3b321d");
+            ChildDesktopModeBadgeText.Foreground = ColorBrush("#f9e2af");
+            ChildDesktopModeBadgeText.Text = "PENDING HOST APPROVAL";
+        }
+        else
+        {
+            ChildDesktopModeBadge.Background = ColorBrush("#313244");
+            ChildDesktopModeBadgeText.Foreground = ColorBrush("#a6adc8");
+            ChildDesktopModeBadgeText.Text = "IDLE";
+            ChildDesktopFpsText.Text = "";
+        }
+    }
+
+    private void ResetChildDesktopUI(string reason, bool sendStopToHost)
+    {
+        if (sendStopToHost && _client is not null && !string.IsNullOrWhiteSpace(_childDesktopSessionId) && _childDesktopActive)
+            _ = _client.StopChildDesktopAsync(_childDesktopSessionId, reason);
+
+        _childDesktopSessionId = null;
+        _childDesktopActive = false;
+        _childDesktopInputEnabled = true;
+        _childDesktopWindowsSessionId = 0;
+        ChildDesktopPreviewImage.Source = null;
+        ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
+        ChildDesktopPlaceholderOverlay.Visibility = Visibility.Visible;
+        ChildDesktopPlaceholderTitle.Text = "Side-by-Side Child Desktop";
+        ChildDesktopPlaceholderSubtitle.Text = reason;
+        SetChildDesktopControls(pending: false, active: false, inputEnabled: false, statusText: reason);
+    }
+
+    private bool TryMapChildDesktopPointer(MouseEventArgs e, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        if (!_childDesktopActive || !_childDesktopInputEnabled || string.IsNullOrWhiteSpace(_childDesktopSessionId)) return false;
+        if (ChildDesktopPreviewImage.Source is null || _childDesktopWidth <= 0 || _childDesktopHeight <= 0) return false;
+
+        var pos = e.GetPosition(ChildDesktopPreviewImage);
+        return RemoteAdminTool.Viewer.RemoteDesktop.RemoteDesktopViewportMapper.TryMapPoint(
+            pos.X, pos.Y,
+            ChildDesktopPreviewImage.ActualWidth, ChildDesktopPreviewImage.ActualHeight,
+            _childDesktopWidth, _childDesktopHeight,
+            out x, out y);
+    }
+
+    private void ChildDesktopPreviewImage_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_client is null || !TryMapChildDesktopPointer(e, out var x, out var y))
+        {
+            ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var canvasPos = e.GetPosition(ChildDesktopCursorCanvas);
+        Canvas.SetLeft(ChildDesktopCursorDot, canvasPos.X - 5);
+        Canvas.SetTop(ChildDesktopCursorDot, canvasPos.Y - 5);
+        ChildDesktopCursorDot.Visibility = Visibility.Visible;
+
+        var now = DateTime.UtcNow;
+        if ((now - _childDesktopLastMouseMoveUtc).TotalMilliseconds < 33) return;
+        _childDesktopLastMouseMoveUtc = now;
+
+        _ = _client.SendChildDesktopInputAsync(new ChildDesktopInputMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            _childDesktopSessionId!,
+            ChildDesktopInputKind.MouseMove,
+            X: x,
+            Y: y));
+    }
+
+    private void ChildDesktopPreviewImage_MouseLeave(object sender, MouseEventArgs e)
+    {
+        ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
+    }
+
+    private void ChildDesktopPreviewImage_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        ChildDesktopViewportHost.Focus();
+        Keyboard.Focus(ChildDesktopViewportHost);
+
+        if (_client is null || !TryMapChildDesktopPointer(e, out var x, out var y)) return;
+
+        byte btn = e.ChangedButton switch
+        {
+            MouseButton.Right => 1,
+            MouseButton.Middle => 2,
+            _ => 0
+        };
+
+        _ = _client.SendChildDesktopInputAsync(new ChildDesktopInputMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            _childDesktopSessionId!,
+            ChildDesktopInputKind.MouseDown,
+            X: x,
+            Y: y,
+            Button: btn));
+    }
+
+    private void ChildDesktopPreviewImage_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_client is null || !TryMapChildDesktopPointer(e, out var x, out var y)) return;
+
+        byte btn = e.ChangedButton switch
+        {
+            MouseButton.Right => 1,
+            MouseButton.Middle => 2,
+            _ => 0
+        };
+
+        _ = _client.SendChildDesktopInputAsync(new ChildDesktopInputMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            _childDesktopSessionId!,
+            ChildDesktopInputKind.MouseUp,
+            X: x,
+            Y: y,
+            Button: btn));
+    }
+
+    private void ChildDesktopPreviewImage_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_client is null || !TryMapChildDesktopPointer(e, out var x, out var y)) return;
+
+        e.Handled = true;
+        _ = _client.SendChildDesktopInputAsync(new ChildDesktopInputMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            _childDesktopSessionId!,
+            ChildDesktopInputKind.MouseWheel,
+            X: x,
+            Y: y,
+            DeltaY: e.Delta));
+    }
+
+    private void ChildDesktopViewport_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_client is null || !_childDesktopActive || !_childDesktopInputEnabled || string.IsNullOrWhiteSpace(_childDesktopSessionId)) return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        int vk = KeyInterop.VirtualKeyFromKey(key);
+        if (vk <= 0) return;
+
+        e.Handled = true;
+        _ = _client.SendChildDesktopInputAsync(new ChildDesktopInputMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            _childDesktopSessionId!,
+            ChildDesktopInputKind.KeyDown,
+            VirtualKeyCode: vk));
+    }
+
+    private void ChildDesktopViewport_PreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        if (_client is null || !_childDesktopActive || !_childDesktopInputEnabled || string.IsNullOrWhiteSpace(_childDesktopSessionId)) return;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        int vk = KeyInterop.VirtualKeyFromKey(key);
+        if (vk <= 0) return;
+
+        e.Handled = true;
+        _ = _client.SendChildDesktopInputAsync(new ChildDesktopInputMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            _childDesktopSessionId!,
+            ChildDesktopInputKind.KeyUp,
+            VirtualKeyCode: vk));
+    }
+
     // ---- Monitor selector ----
 
     private void OnMonitorListReceived(object? sender, MonitorInfoData[] monitors)
@@ -2537,11 +2886,13 @@ public partial class MainWindow : Window
         ResetRemoteDesktopUI("Remote session disconnected.", sendStopToHost: true);
         ResetTunnelsUI(sendStopToHost: true);
         ResetWebWorkspaceUI("Remote session disconnected.", sendStopToHost: true);
+        ResetChildDesktopUI("Remote session disconnected.", sendStopToHost: true);
         RdMonitorSelector.Items.Clear();
         RdMonitorSelector.Visibility = Visibility.Collapsed;
         RemoteDesktopPanel.Visibility = Visibility.Collapsed;
         TunnelsPanel.Visibility = Visibility.Collapsed;
         WebWorkspacePanel.Visibility = Visibility.Collapsed;
+        ChildDesktopPanel.Visibility = Visibility.Collapsed;
         _activeSessionMachineId = null;
         SetSidebarCollapsed(false);
         _remoteWidth = 0;
@@ -2654,6 +3005,10 @@ public partial class MainWindow : Window
     {
         SetSessionTab(8);
     }
+    private void TabChildDesktopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetSessionTab(9);
+    }
 
     private void SetSessionTab(int tab)
     {
@@ -2666,6 +3021,7 @@ public partial class MainWindow : Window
         RemoteDesktopPanel.Visibility = tab == 6 ? Visibility.Visible : Visibility.Collapsed;
         TunnelsPanel.Visibility       = tab == 7 ? Visibility.Visible : Visibility.Collapsed;
         WebWorkspacePanel.Visibility  = tab == 8 ? Visibility.Visible : Visibility.Collapsed;
+        ChildDesktopPanel.Visibility  = tab == 9 ? Visibility.Visible : Visibility.Collapsed;
 
         // Camera is stopped immediately when leaving its tab, revoking Host-side permission.
         if (tab != 5)
@@ -2692,7 +3048,7 @@ public partial class MainWindow : Window
         }
 
         // Update tab button highlight
-        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn, TabWebWorkspaceBtn };
+        var buttons = new[] { TabScreenBtn, TabConsoleBtn, TabFilesBtn, TabDeviceBtn, TabMonitorBtn, TabCameraBtn, TabRemoteDesktopBtn, TabTunnelsBtn, TabWebWorkspaceBtn, TabChildDesktopBtn };
         for (int i = 0; i < buttons.Length; i++)
         {
             bool active = i == tab;

@@ -72,6 +72,13 @@ public sealed class ViewerClient : IAsyncDisposable
     public event EventHandler<byte[]>? WebWorkspaceFrameReceived;
     public event EventHandler<WebWorkspaceStatusMessage>? WebWorkspaceStatusReceived;
 
+    // ---- Consented Side-by-Side Child Desktop (Windows Child Session) events ----
+    public event EventHandler<ChildDesktopApprovalMessage>? ChildDesktopApprovalReceived;
+    public event EventHandler<ChildDesktopDenialMessage>? ChildDesktopDenialReceived;
+    public event EventHandler<ChildDesktopStopMessage>? ChildDesktopStopReceived;
+    public event EventHandler<byte[]>? ChildDesktopFrameReceived;
+    public event EventHandler<ChildDesktopStatusMessage>? ChildDesktopStatusReceived;
+
     /// <summary>
     /// Connect to the relay server and authenticate.
     /// - Sub-admins: pass their LicenseKey and AdminToken.
@@ -405,6 +412,27 @@ public sealed class ViewerClient : IAsyncDisposable
                     case MessageType.WebWorkspaceStatus:
                         WebWorkspaceStatusReceived?.Invoke(this, JsonSerializer.Deserialize<WebWorkspaceStatusMessage>(payload));
                         break;
+
+                    // ---- Consented Side-by-Side Child Desktop (Windows Child Session) ----
+                    case MessageType.ChildDesktopApproval:
+                        ChildDesktopApprovalReceived?.Invoke(this, JsonSerializer.Deserialize<ChildDesktopApprovalMessage>(payload));
+                        break;
+
+                    case MessageType.ChildDesktopDenial:
+                        ChildDesktopDenialReceived?.Invoke(this, JsonSerializer.Deserialize<ChildDesktopDenialMessage>(payload));
+                        break;
+
+                    case MessageType.ChildDesktopStop:
+                        ChildDesktopStopReceived?.Invoke(this, JsonSerializer.Deserialize<ChildDesktopStopMessage>(payload));
+                        break;
+
+                    case MessageType.ChildDesktopFrame:
+                        ChildDesktopFrameReceived?.Invoke(this, payload);
+                        break;
+
+                    case MessageType.ChildDesktopStatus:
+                        ChildDesktopStatusReceived?.Invoke(this, JsonSerializer.Deserialize<ChildDesktopStatusMessage>(payload));
+                        break;
                 }
             }
         }
@@ -518,6 +546,27 @@ public sealed class ViewerClient : IAsyncDisposable
 
     public Task SendWebWorkspaceCommandAsync(WebWorkspaceCommandMessage cmd) =>
         SendAsync(MessageType.WebWorkspaceCommand, cmd);
+
+    // ---- Consented Side-by-Side Child Desktop (Windows Child Session) ----
+
+    public Task RequestChildDesktopAsync(string sessionId, int width = 1024, int height = 720) =>
+        SendAsync(MessageType.ChildDesktopRequest, new ChildDesktopRequestMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            sessionId,
+            width,
+            height,
+            OperatorId: "",          // Stamped authoritatively by RelayServer
+            OperatorDisplayName: ""));
+
+    public Task StopChildDesktopAsync(string sessionId, string reason = "Stopped by Viewer.") =>
+        SendAsync(MessageType.ChildDesktopStop, new ChildDesktopStopMessage(
+            ChildDesktopProtocol.ProtocolVersion,
+            sessionId,
+            reason,
+            RevokedByHost: false));
+
+    public Task SendChildDesktopInputAsync(ChildDesktopInputMessage input) =>
+        SendAsync(MessageType.ChildDesktopInput, input);
 
     // ---- Input forwarding ----
 
