@@ -1,8 +1,27 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace RemoteAdminTool.Host.ChildDesktop;
+
+/// <summary>
+/// Official Microsoft IMsTscAxEvents COM dispinterface (verified directly from mstscax.dll TypeLib).
+/// </summary>
+[ComImport]
+[ComVisible(true)]
+[Guid("336D5562-EFA8-482E-8CB3-C5C0FC7A7DB6")]
+[InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+[Obfuscation(Exclude = true, ApplyToMembers = true)]
+internal interface IMsTscAxEvents
+{
+    [DispId(1)] void OnConnecting();
+    [DispId(2)] void OnConnected();
+    [DispId(3)] void OnLoginComplete();
+    [DispId(4)] void OnDisconnected(int discReason);
+    [DispId(10)] void OnFatalError(int errorCode);
+    [DispId(22)] void OnLogonError(int lError);
+}
 
 /// <summary>
 /// Official Microsoft IMsRdpExtendedSettings COM interface (verified directly from mstscax.dll TypeLib).
@@ -216,6 +235,77 @@ internal static class ChildSessionInterop
         }
 
         return (true, clsid, null);
+    }
+
+    /// <summary>
+    /// Ensures Windows Remote Desktop Services (TermService) is running so local Child Sessions can connect.
+    /// Does NOT modify fDenyTSConnections or open external RDP firewall rules.
+    /// </summary>
+    internal static async Task<(bool Running, string? Error)> EnsureTermServiceRunningAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var svc = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\TermService");
+            if (svc?.GetValue("Start") is int startType && startType == 4)
+            {
+                return (false,
+                    "Remote Desktop Services (TermService) is disabled on this PC. Open services.msc, set 'Remote Desktop Services' Startup type to Manual, and retry.");
+            }
+        }
+        catch { }
+
+        var (_, queryOut) = await RunScAsync("query TermService", ct);
+        if (queryOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+            return (true, null);
+
+        var (startCode, startOut) = await RunScAsync("start TermService", ct);
+        var deadline = DateTime.UtcNow.AddSeconds(6);
+        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+        {
+            var (_, pollOut) = await RunScAsync("query TermService", ct);
+            if (pollOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                return (true, null);
+            await Task.Delay(250, ct);
+        }
+
+        var detail = string.IsNullOrWhiteSpace(startOut) ? $"sc exit {startCode}" : startOut.Trim().Replace("\r", " ").Replace("\n", " ");
+        if (detail.Length > 180) detail = detail[..180];
+        return (false,
+            $"Could not start Remote Desktop Services (TermService) required for Child Sessions ({detail}). Ensure Host is running as Administrator.");
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunScAsync(string arguments, CancellationToken ct)
+    {
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "sc.exe",
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                }
+            };
+            if (!proc.Start())
+                return (-1, "");
+
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+            await proc.WaitForExitAsync(timeoutCts.Token);
+
+            var combined = (await stdoutTask) + "\n" + (await stderrTask);
+            return (proc.ExitCode, combined);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (-1, ex.Message);
+        }
     }
 
     internal static uint GetCurrentSessionId()

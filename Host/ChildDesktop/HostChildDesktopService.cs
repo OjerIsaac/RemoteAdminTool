@@ -74,12 +74,17 @@ public sealed class HostChildDesktopService : IDisposable
         if (!supported || string.IsNullOrWhiteSpace(clsid))
             return (false, capErr ?? "Windows Child Sessions are not supported on this Host.", 0, 0, 0);
 
+        var (svcOk, svcErr) = await ChildSessionInterop.EnsureTermServiceRunningAsync(ct);
+        if (!svcOk)
+            return (false, svcErr ?? "Remote Desktop Services (TermService) could not be started.", 0, 0, 0);
+
         var (w, h) = ChildDesktopProtocol.ClampSize(requestedWidth, requestedHeight);
         uint primarySessionId = ChildSessionInterop.GetCurrentSessionId();
         string pipeName = $"RemoteAdminChild_{sessionId:N}";
 
         string? activeXError = null;
         bool formClosedEarly = false;
+        bool loginCompleted = false;
 
         // 1. Open the visible side-by-side ChildSessionForm on a dedicated ApartmentState.STA thread
         //    (COM ActiveX MsRdpClient strictly requires STA, whereas Host's async Main runs on MTA)
@@ -96,6 +101,7 @@ public sealed class HostChildDesktopService : IDisposable
             {
                 var f = new ChildSessionForm(clsid, operatorDisplayName, w, h);
                 f.ConnectionError += (_, err) => activeXError = err;
+                f.LoginCompleted += (_, _) => loginCompleted = true;
                 f.StopRequested += (_, _) =>
                 {
                     formClosedEarly = true;
@@ -133,6 +139,7 @@ public sealed class HostChildDesktopService : IDisposable
 
         // 2. Wait for Windows to create the Child Session (up to 15 seconds)
         uint childWinSessionId = 0;
+        DateTime? firstSeenSessionUtc = null;
         var sessionDeadline = DateTime.UtcNow.AddSeconds(15);
         while (DateTime.UtcNow < sessionDeadline && !ct.IsCancellationRequested)
         {
@@ -149,8 +156,12 @@ public sealed class HostChildDesktopService : IDisposable
 
             if (ChildSessionInterop.WTSGetChildSessionId(out uint sid) && sid > 0 && sid != primarySessionId)
             {
-                childWinSessionId = sid;
-                break;
+                firstSeenSessionUtc ??= DateTime.UtcNow;
+                if (loginCompleted || (DateTime.UtcNow - firstSeenSessionUtc.Value).TotalSeconds >= 2.0)
+                {
+                    childWinSessionId = sid;
+                    break;
+                }
             }
 
             await Task.Delay(250, ct);

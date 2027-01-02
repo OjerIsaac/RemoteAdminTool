@@ -12,11 +12,61 @@ namespace RemoteAdminTool.Host.ChildDesktop;
 [Obfuscation(Exclude = true, ApplyToMembers = true)]
 internal sealed class MsRdpClientAxHost : AxHost
 {
+    private ConnectionPointCookie? _cookie;
+    private MsTscAxEventSink? _sink;
+
+    public event EventHandler? Connected;
+    public event EventHandler? LoginCompleted;
+    public event EventHandler<int>? Disconnected;
+    public event EventHandler<int>? FatalError;
+    public event EventHandler<int>? LogonError;
+
     public MsRdpClientAxHost(string clsid) : base(clsid)
     {
     }
 
     public object? GetRdpOcx() => GetOcx();
+
+    protected override void CreateSink()
+    {
+        try
+        {
+            var ocx = GetOcx();
+            if (ocx is not null)
+            {
+                _sink = new MsTscAxEventSink(this);
+                _cookie = new ConnectionPointCookie(ocx, _sink, typeof(IMsTscAxEvents));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ChildDesktop] IMsTscAxEvents sink attach warning: {ex.Message}");
+        }
+    }
+
+    protected override void DetachSink()
+    {
+        try { _cookie?.Disconnect(); } catch { }
+        _cookie = null;
+        _sink = null;
+    }
+
+    [ComVisible(true)]
+    [ClassInterface(ClassInterfaceType.None)]
+    [Obfuscation(Exclude = true, ApplyToMembers = true)]
+    private sealed class MsTscAxEventSink : IMsTscAxEvents
+    {
+        private readonly MsRdpClientAxHost _owner;
+
+        public MsTscAxEventSink(MsRdpClientAxHost owner) => _owner = owner;
+
+        public void OnConnecting() { }
+        public void OnConnected() => _owner.Connected?.Invoke(_owner, EventArgs.Empty);
+        public void OnLoginComplete() => _owner.LoginCompleted?.Invoke(_owner, EventArgs.Empty);
+        public void OnDisconnected(int discReason) => _owner.Disconnected?.Invoke(_owner, discReason);
+        public void OnFatalError(int errorCode) => _owner.FatalError?.Invoke(_owner, errorCode);
+        public void OnLogonError(int lError) => _owner.LogonError?.Invoke(_owner, lError);
+    }
 }
 
 /// <summary>
@@ -32,18 +82,25 @@ internal sealed class ChildSessionForm : Form
     private readonly Label _statusLabel;
     private readonly Button _pauseButton;
     private readonly Button _stopButton;
+    private readonly string _operatorDisplayName;
     private readonly int _targetWidth;
     private readonly int _targetHeight;
     private bool _allowProgrammaticClose;
     private bool _inputEnabled = true;
     private bool _connectAttempted;
+    private bool _enableCredSsp = true;
+    private bool _retriedWithoutCredSsp;
+    private bool _loginCompleted;
+    private int? _lastLogonError;
 
     public event EventHandler? StopRequested;
     public event EventHandler? ToggleInputRequested;
+    public event EventHandler? LoginCompleted;
     public event EventHandler<string>? ConnectionError;
 
     public ChildSessionForm(string rdpClsid, string operatorDisplayName, int targetWidth, int targetHeight)
     {
+        _operatorDisplayName = string.IsNullOrWhiteSpace(operatorDisplayName) ? "Authorized Admin" : operatorDisplayName;
         _targetWidth = Math.Clamp(targetWidth, 640, 1920);
         _targetHeight = Math.Clamp(targetHeight, 480, 1200);
 
@@ -129,6 +186,11 @@ internal sealed class ChildSessionForm : Form
         {
             Dock = DockStyle.Fill
         };
+        _rdpHost.Connected += OnRdpConnected;
+        _rdpHost.LoginCompleted += OnRdpLoginCompleted;
+        _rdpHost.Disconnected += OnRdpDisconnected;
+        _rdpHost.FatalError += OnRdpFatalError;
+        _rdpHost.LogonError += OnRdpLogonError;
 
         ((System.ComponentModel.ISupportInitialize)_rdpHost).BeginInit();
         Controls.Add(_rdpHost);
@@ -223,7 +285,7 @@ internal sealed class ChildSessionForm : Form
                    ?? GetComProp(ocx, "AdvancedSettings2");
             if (adv is not null)
             {
-                TrySetComProp(adv, "EnableCredSspSupport", true);
+                TrySetComProp(adv, "EnableCredSspSupport", _enableCredSsp);
                 TrySetComProp(adv, "AuthenticationLevel", 0);
                 TrySetComProp(adv, "SmartSizing", true);
                 TrySetComProp(adv, "RedirectClipboard", false);
@@ -241,6 +303,89 @@ internal sealed class ChildSessionForm : Form
             var msg = ex.InnerException?.Message ?? ex.Message;
             ConnectionError?.Invoke(this, $"Child Session ActiveX [{step}] failed: {msg}");
         }
+    }
+
+    private void OnRdpConnected(object? sender, EventArgs e)
+    {
+        if (IsDisposed || _allowProgrammaticClose) return;
+        _statusLabel.Text = $"● CHILD DESKTOP (SIGNING IN) · {_operatorDisplayName}";
+    }
+
+    private void OnRdpLoginCompleted(object? sender, EventArgs e)
+    {
+        if (IsDisposed || _allowProgrammaticClose) return;
+        _loginCompleted = true;
+        LoginCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnRdpLogonError(object? sender, int lError)
+    {
+        _lastLogonError = lError;
+        Console.WriteLine($"[ChildDesktop] RDP OnLogonError event: {lError}");
+    }
+
+    private void OnRdpFatalError(object? sender, int errorCode)
+    {
+        if (IsDisposed || _allowProgrammaticClose) return;
+        ConnectionError?.Invoke(this, $"Windows Child Session fatal RDP error (code {errorCode}).");
+    }
+
+    private void OnRdpDisconnected(object? sender, int discReason)
+    {
+        if (IsDisposed || _allowProgrammaticClose) return;
+
+        if (_loginCompleted)
+        {
+            StopRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        // Automatic one-time fallback for non-NLA / CredSSP mismatch setups
+        if (!_retriedWithoutCredSsp && discReason is 2825 or 2055 or 3080 or 2308)
+        {
+            _retriedWithoutCredSsp = true;
+            _enableCredSsp = false;
+            _statusLabel.Text = $"● CHILD DESKTOP (RETRYING AUTH) · {_operatorDisplayName}";
+            Console.WriteLine($"[ChildDesktop] RDP disconnected (code {discReason}) with CredSSP=true; retrying once with CredSSP=false...");
+            BeginInvoke(new Action(ConnectChildSession));
+            return;
+        }
+
+        var desc = GetRdpErrorDescription(discReason);
+        var logonNote = _lastLogonError.HasValue ? $" [logon code {_lastLogonError.Value}]" : "";
+        var hint = discReason is 2055 or 2825 or 516 or 2308 or 3847
+            ? " Ensure this Windows account has a password set, and if Child Sessions were just enabled for the first time, sign out and sign back into Windows once."
+            : "";
+
+        ConnectionError?.Invoke(this, $"Windows Child Session disconnected (code {discReason}{logonNote}): {desc}{hint}");
+    }
+
+    private string GetRdpErrorDescription(int discReason)
+    {
+        try
+        {
+            var ocx = _rdpHost.GetRdpOcx();
+            if (ocx is not null)
+            {
+                int extReason = 0;
+                var extObj = GetComProp(ocx, "ExtendedDisconnectReason");
+                if (extObj is int i) extReason = i;
+                else if (extObj is short s) extReason = s;
+
+                var descObj = ocx.GetType().InvokeMember(
+                    "GetErrorDescription",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    ocx,
+                    [discReason, extReason]);
+
+                if (descObj is string desc && !string.IsNullOrWhiteSpace(desc))
+                    return desc.Trim();
+            }
+        }
+        catch { }
+
+        return $"RDP disconnect reason {discReason}.";
     }
 
     private void DisconnectRdpSafely()
