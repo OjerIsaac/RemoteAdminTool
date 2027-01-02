@@ -595,10 +595,10 @@
                                 Click="TabWebWorkspaceBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
                                 ToolTip="Consented Side-by-Side Web Workspace - independent browser window on Host with zero cursor/focus interference"/>
-                        <Button x:Name="TabChildDesktopBtn" Content="Child Desktop"
+                        <Button x:Name="TabChildDesktopBtn" Content="Child Desktop (Beta)"
                                 Click="TabChildDesktopBtn_Click"
                                 Style="{StaticResource SidebarButton}" Padding="10,4" FontSize="11"
-                                ToolTip="Consented Side-by-Side Windows Child Desktop - independent full Windows session for native apps (requires Windows Pro/Enterprise/Server)"/>
+                                ToolTip="Beta: Consented Side-by-Side Windows Child Desktop for native apps. Use Web Workspace or Remote Desktop if unavailable on a Host PC."/>
                     </WrapPanel>
 
                     <ComboBox x:Name="MonitorSelector" Style="{StaticResource DarkComboBox}"
@@ -1648,7 +1648,7 @@
                                            Foreground="#a6adc8" FontSize="10" FontWeight="Bold"/>
                             </Border>
                             <TextBlock x:Name="ChildDesktopStatusText"
-                                       Text="Click 'Launch Child Desktop' to request explicit local Host approval. Requires Windows 10/11 Pro/Enterprise/Server and a password-protected Windows account."
+                                       Text="Beta: Click 'Launch Child Desktop' to request explicit local Host approval. If unavailable on this PC, use Web Workspace (browser apps) or Remote Desktop (full screen)."
                                        Foreground="#a6adc8" FontSize="11" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
@@ -1680,7 +1680,7 @@
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
                                     MaxWidth="560">
                             <TextBlock x:Name="ChildDesktopPlaceholderTitle"
-                                       Text="Side-by-Side Child Desktop"
+                                       Text="Side-by-Side Child Desktop (Beta)"
                                        FontSize="20" FontWeight="SemiBold" Foreground="#a6e3a1"
                                        HorizontalAlignment="Center"/>
                             <TextBlock x:Name="ChildDesktopPlaceholderSubtitle"

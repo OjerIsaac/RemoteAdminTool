@@ -2454,8 +2454,11 @@ public partial class MainWindow : Window
             ChildDesktopPreviewImage.Source = null;
             ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
             ChildDesktopPlaceholderOverlay.Visibility = Visibility.Visible;
-            ChildDesktopPlaceholderTitle.Text = "Child Desktop Unavailable / Denied";
-            ChildDesktopPlaceholderSubtitle.Text = denial.Reason;
+            ChildDesktopPlaceholderTitle.Text = "Child Desktop (Beta) Unavailable / Denied";
+            var fallbackTip = denial.Reason.Contains("denied by", StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : "\n\nFallback: Use Web Workspace (for independent browser apps) or Remote Desktop (for full native app control), which work on all Windows editions.";
+            ChildDesktopPlaceholderSubtitle.Text = denial.Reason + fallbackTip;
             SetChildDesktopControls(pending: false, active: false, inputEnabled: false, statusText: denial.Reason);
         });
     }
@@ -2585,7 +2588,7 @@ public partial class MainWindow : Window
         ChildDesktopPreviewImage.Source = null;
         ChildDesktopCursorDot.Visibility = Visibility.Collapsed;
         ChildDesktopPlaceholderOverlay.Visibility = Visibility.Visible;
-        ChildDesktopPlaceholderTitle.Text = "Side-by-Side Child Desktop";
+        ChildDesktopPlaceholderTitle.Text = "Side-by-Side Child Desktop (Beta)";
         ChildDesktopPlaceholderSubtitle.Text = reason;
         SetChildDesktopControls(pending: false, active: false, inputEnabled: false, statusText: reason);
     }

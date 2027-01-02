@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
@@ -284,35 +283,7 @@ internal static class ChildSessionInterop
             }
         }
 
-        // If fDenyTSConnections is 1 (Remote Desktop off), enable local loopback RDP via WMI
-        // with ModifyFirewallException = 0 so external Firewall port 3389 remains closed.
-        TryEnableLocalRdpLoopbackIfDenied();
         return (true, null);
-    }
-
-    private static void TryEnableLocalRdpLoopbackIfDenied()
-    {
-        try
-        {
-            using var tsKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server");
-            if (tsKey?.GetValue("fDenyTSConnections") is int deny && deny == 0)
-                return;
-
-            var scope = new ManagementScope(@"\\.\root\cimv2\TerminalServices");
-            scope.Connect();
-            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM Win32_TerminalServiceSetting"));
-            foreach (ManagementObject obj in searcher.Get())
-            {
-                using (obj)
-                {
-                    obj.InvokeMethod("SetAllowTSConnections", [1, 0]);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[ChildDesktop] WMI SetAllowTSConnections warning: {ex.Message}");
-        }
     }
 
     private static async Task<(int ExitCode, string Output)> RunScAsync(string arguments, CancellationToken ct)

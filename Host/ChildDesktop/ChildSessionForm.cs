@@ -278,10 +278,9 @@ internal sealed class ChildSessionForm : Form
                 return;
             }
 
-            // 2. Bind to local loopback and current Windows user
+            // 2. Bind to local loopback (omit UserName/Domain/Password so Child Session inherits parent identity)
             step = "SetServer";
             SetComProp(ocx, "Server", "localhost");
-            TrySetComProp(ocx, "UserName", Environment.UserName);
 
             step = "SetDesktopSize";
             TrySetComProp(ocx, "DesktopWidth", _targetWidth);
@@ -296,7 +295,6 @@ internal sealed class ChildSessionForm : Form
             if (adv is not null)
             {
                 TrySetComProp(adv, "EnableCredSspSupport", _enableCredSsp);
-                TrySetComProp(adv, "AuthenticationLevel", 0);
                 TrySetComProp(adv, "SmartSizing", true);
                 TrySetComProp(adv, "RedirectClipboard", false);
                 TrySetComProp(adv, "RedirectDrives", false);
