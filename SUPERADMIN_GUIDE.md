@@ -67,7 +67,7 @@ Use this section when pitching, demoing, or explaining what **RemoteAdminTool** 
 - **Consented TCP Tunnels (`Tunnels` Tab - Web & Multi-Session RDP)**:
   - Forward any TCP port on the Host's network to `127.0.0.1:<localPort>` on your Admin PC over the encrypted Relay - with explicit local Host approval showing your operator name and exact `TargetHost:TargetPort`.
   - **Web / Intranet Browsing (`🌐 Open Browser`)**: Open local web apps, routers (`192.168.1.1:80`), or internal admin portals right in **your own browser** without touching the Host user's screen, mouse, or keyboard.
-  - **Multi-Session RDP / VM (`🖥️ Launch RDP`)**: Forward port `3389` to a Windows Server Multi-Session Host or Hyper-V VM on the Host's network and launch Windows Remote Desktop (`mstsc.exe`) in 1 click for an independent desktop session.
+  - **Multi-Session RDP / VM (`🖥️ Launch RDP`)**: Forward port `3389` to a Windows Server Multi-Session Host or Hyper-V VM on the Host's network and launch Windows Remote Desktop (`mstsc.exe`) in 1 click for an independent desktop session *(note: connecting RDP to a single-session Windows 10/11 Pro PC locks the local user's screen)*.
   - **Strict Loopback & Local Revocation**: Listeners bind only to `127.0.0.1` on the Viewer PC, show live active connections/KB counters or target errors, and can be cut anytime via **`Stop Active Tunnels`** in the Host system tray.
 - **Consented Side-by-Side Web Workspace (`Web Workspace` Tab - Independent Co-Browsing)**:
   - Launches a **visible, resizable browser window** (powered by Windows' pre-installed Microsoft Edge or Chrome over loopback `127.0.0.1` DevTools Protocol - zero extra size added to `Host.exe`) on the right half of the Host screen after explicit local approval.
@@ -379,6 +379,13 @@ If you need to view credentials, revoke/rotate a leaked Admin Token, or upgrade/
    - **Copy Buttons**: Copy `Tenant ID`, `License Key`, `Admin Token`, or `Host Token` at any time.
    - **🔄 Rotate (next to Admin Token)**: Immediately invalidates the sub-admin's old `Admin Token`, kicks out any currently logged-in `Viewer.exe` using the old token, and generates a brand-new `Admin Token` (without affecting any of their deployed `Host.exe` machines!).
    - **💾 Save Limit (next to Max Allowed Hosts)**: Change the sub-admin's maximum allowed host machines (`0` = unlimited, or any number like `10`, `25`, `100`) and click **Save Limit** to apply immediately.
+
+### Fair Seat Counting & Over-Limit Register-and-Hold
+- **Fair Active Seat Count**: Only nodes currently assigned to the Sub-Admin count toward their `MaxHosts` limit. If you (the Super Admin) **Take Over** / hide a node from a Sub-Admin, that seat is freed immediately for their next machine.
+- **Over-Limit Register-and-Hold (Up to 25 Waiting PCs per Tenant)**: If a Sub-Admin installs Host on more PCs than their `MaxHosts` allows, the extra PCs still register safely with the Relay in holding (`PendingSeatUpgrade`) instead of failing silently:
+  - **Super Admin View**: Waiting nodes appear under your **Nodes** list with an **`Over Seat Limit`** badge/filter (fully visible & controllable by you), and the **Tenants** tab displays **`(+N waiting)`** next to their seat count.
+  - **Sub-Admin View**: Sub-Admins see a live **Seat Limit Banner** at the top of their Nodes sidebar (`Seats: X / Y` plus how many machines are waiting for a seat upgrade, prompting them to contact their Super Admin).
+  - **Automatic FIFO Promotion**: The instant you raise the Sub-Admin's `MaxHosts` limit (or take over one of their existing nodes), waiting PCs are automatically promoted in first-in, first-out order and appear live in the Sub-Admin's Viewer with zero reinstall required.
 
 ---
 
@@ -801,7 +808,8 @@ Running the MSI builder creates a turnkey folder inside `dist\<today-date>\msi_.
    - Automatically checks if Microsoft **.NET 8 Windows Desktop Runtime (x64)** is already installed on the PC.
    - If missing, it downloads and silently installs the **official Microsoft-signed runtime** from `microsoft.com` once (~15-20 seconds), then installs and starts `Host.exe` automatically.
    - If already installed, it skips the download and finishes in ~2 seconds.
-2. **`Viewer.exe`** *(copied automatically in Sub-Admin builds)* - Open on the **Admin PC** to log in and control machines.
+   - **Seamless Upgrade Over Existing `Host.exe`**: Automatically stops any previously running `Host.exe` before copying files (zero "Files in Use" popup) and launches the new build cleanly.
+2. **`Viewer.exe`** *(copied automatically in both Local Dev and Sub-Admin builds)* - Open on the **Admin PC** to log in and control machines.
 3. **`README_FOR_SUBADMIN.txt`** - The exact same Sub-Admin login & 10-feature guide (updated with MSI install/uninstall notes).
 4. **`IT_MSI_Only\RemoteAdminHost.msi` (~1.0 MB - For IT Admins / Intune / GPO)**:
    - Pure Windows Installer `.msi` tucked in a subfolder so everyday users never confuse it with the 1-click installer (`msiexec /i RemoteAdminHost.msi /qn`).
@@ -813,7 +821,7 @@ Running the MSI builder creates a turnkey folder inside `dist\<today-date>\msi_.
   ```powershell
   .\DevBuildMsiHost.bat
   ```
-  Output: `dist\<today-date>\msi_dev\Install_Host_On_Client_PC.exe`, `README_FOR_SUBADMIN.txt`, and `IT_MSI_Only\RemoteAdminHost.msi`
+  Output: `dist\<today-date>\msi_dev\Viewer.exe`, `Install_Host_On_Client_PC.exe`, `README_FOR_SUBADMIN.txt`, `LocalDev_Lightweight_Package.zip`, and `IT_MSI_Only\RemoteAdminHost.msi`
 
 - **For a Sub-Admin / Client:**
   ```powershell

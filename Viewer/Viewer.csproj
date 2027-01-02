@@ -46,6 +46,26 @@
           '%(Filename)%(Extension)' == 'System.Windows.Controls.Ribbon.dll' Or
           '%(Filename)%(Extension)' == 'ReachFramework.dll' Or
           '%(Filename)%(Extension)' == 'System.Printing.dll' Or
+          '%(Filename)%(Extension)' == 'D3DCompiler_47_cor3.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationUI.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationFramework.Luna.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationFramework.Aero.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationFramework.Royale.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationFramework.Classic.dll' Or
+          '%(Filename)%(Extension)' == 'PresentationFramework.AeroLite.dll' Or
+          '%(Filename)%(Extension)' == 'System.Diagnostics.EventLog.Messages.dll' Or
+          '%(Filename)%(Extension)' == 'System.Diagnostics.EventLog.dll' Or
+          '%(Filename)%(Extension)' == 'System.Diagnostics.PerformanceCounter.dll' Or
+          '%(Filename)%(Extension)' == 'System.Security.Cryptography.Pkcs.dll' Or
+          '%(Filename)%(Extension)' == 'System.Security.Cryptography.Xml.dll' Or
+          '%(Filename)%(Extension)' == 'System.CodeDom.dll' Or
+          '%(Filename)%(Extension)' == 'System.Transactions.Local.dll' Or
+          '%(Filename)%(Extension)' == 'System.Net.HttpListener.dll' Or
+          '%(Filename)%(Extension)' == 'msquic.dll' Or
+          '%(Filename)%(Extension)' == 'System.Net.Quic.dll' Or
+          '%(Filename)%(Extension)' == 'System.Threading.Tasks.Dataflow.dll' Or
+          '%(Filename)%(Extension)' == 'System.Net.Mail.dll' Or
+          '%(Filename)%(Extension)' == 'System.Private.Xml.Linq.dll' Or
           '%(Filename)%(Extension)' == 'System.Data.Common.dll' Or
           '%(Filename)%(Extension)' == 'System.Private.DataContractSerialization.dll' Or
           '%(Filename)%(Extension)' == 'System.DirectoryServices.dll' Or

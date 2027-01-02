@@ -15,7 +15,6 @@ public sealed class SessionRelay
     private readonly RemoteDesktopRelayRouter _remoteDesktopRouter;
     private readonly TunnelRelayRouter _tunnelRouter;
     private readonly WebWorkspaceRelayRouter _webWorkspaceRouter;
-    private readonly ChildDesktopRelayRouter _childDesktopRouter;
     private readonly SemaphoreSlim _adminWriteLock = new(1, 1);
     private readonly SemaphoreSlim _hostWriteLock = new(1, 1);
     private int _stopped;
@@ -27,7 +26,6 @@ public sealed class SessionRelay
         _remoteDesktopRouter = new RemoteDesktopRelayRouter(admin.OperatorId, admin.OperatorDisplayName);
         _tunnelRouter = new TunnelRelayRouter(admin.OperatorId, admin.OperatorDisplayName);
         _webWorkspaceRouter = new WebWorkspaceRelayRouter(admin.OperatorId, admin.OperatorDisplayName);
-        _childDesktopRouter = new ChildDesktopRelayRouter(admin.OperatorId, admin.OperatorDisplayName);
     }
 
     /// <summary>
@@ -63,16 +61,6 @@ public sealed class SessionRelay
             if (!forward)
             {
                 Console.WriteLine($"[Relay][WebWorkspace] Blocked Host->Admin {type}: {rejectReason}");
-                return;
-            }
-            payload = checkedPayload;
-        }
-        else if (ChildDesktopProtocol.IsChildDesktopMessage(type))
-        {
-            var (forward, checkedPayload, rejectReason) = _childDesktopRouter.ProcessHostToAdmin(type, payload);
-            if (!forward)
-            {
-                Console.WriteLine($"[Relay][ChildDesktop] Blocked Host->Admin {type}: {rejectReason}");
                 return;
             }
             payload = checkedPayload;
@@ -137,16 +125,6 @@ public sealed class SessionRelay
             }
             payload = checkedPayload;
         }
-        else if (ChildDesktopProtocol.IsChildDesktopMessage(type))
-        {
-            var (forward, checkedPayload, rejectReason) = _childDesktopRouter.ProcessAdminToHost(type, payload);
-            if (!forward)
-            {
-                Console.WriteLine($"[Relay][ChildDesktop] Blocked Admin->Host {type}: {rejectReason}");
-                return;
-            }
-            payload = checkedPayload;
-        }
 
         try
         {
@@ -177,9 +155,8 @@ public sealed class SessionRelay
         var rdStopPayload = _remoteDesktopRouter.EndSessionAndBuildStopPayload("Session disconnected.", revokedByHost: false);
         var tunnelStopPayload = _tunnelRouter.EndSessionAndBuildStopAllPayload("Session disconnected.");
         var webStopPayload = _webWorkspaceRouter.EndSessionAndBuildStopPayload("Session disconnected.");
-        var childStopPayload = _childDesktopRouter.EndSessionAndBuildStopPayload("Session disconnected.");
 
-        // Best effort notify host (and admin if Remote Desktop, Tunnels, Web Workspace, or Child Desktop were active)
+        // Best effort notify host (and admin if Remote Desktop, Tunnels, or Web Workspace were active)
         _ = Task.Run(async () =>
         {
             try
@@ -204,11 +181,6 @@ public sealed class SessionRelay
                             await MessageFraming.WriteFrameAsync(_host.Stream, MessageType.WebWorkspaceStop,
                                 webStopPayload, CancellationToken.None);
                         }
-                        if (childStopPayload is not null)
-                        {
-                            await MessageFraming.WriteFrameAsync(_host.Stream, MessageType.ChildDesktopStop,
-                                childStopPayload, CancellationToken.None);
-                        }
                         await MessageFraming.WriteFrameAsync(_host.Stream, MessageType.DisconnectFromHost,
                             Array.Empty<byte>(), CancellationToken.None);
                     }
@@ -220,7 +192,7 @@ public sealed class SessionRelay
             }
             catch { /* best effort */ }
 
-            if (rdStopPayload is not null || tunnelStopPayload is not null || webStopPayload is not null || childStopPayload is not null)
+            if (rdStopPayload is not null || tunnelStopPayload is not null || webStopPayload is not null)
             {
                 try
                 {
@@ -243,11 +215,6 @@ public sealed class SessionRelay
                             {
                                 await MessageFraming.WriteFrameAsync(_admin.Stream, MessageType.WebWorkspaceStop,
                                     webStopPayload, CancellationToken.None);
-                            }
-                            if (childStopPayload is not null)
-                            {
-                                await MessageFraming.WriteFrameAsync(_admin.Stream, MessageType.ChildDesktopStop,
-                                    childStopPayload, CancellationToken.None);
                             }
                         }
                     }

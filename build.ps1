@@ -357,7 +357,8 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
      port 3389 on a Windows Server Multi-Session / Hyper-V VM) to 127.0.0.1 on your PC.
    - Every tunnel requires explicit local approval on the Host showing the exact destination.
    - Once approved, click "Open Browser" to browse in your own browser or "Launch RDP" to
-     start a separate Windows Remote Desktop session without disturbing the Host user.
+     connect to a Windows Server / VM desktop (note: RDP into a single-session Windows
+     10/11 Pro PC locks the local user's screen).
    - Local Host users can stop all active tunnels anytime from the system tray.
 
 9. WEB WORKSPACE (Consented Side-by-Side Co-Browsing)
@@ -373,11 +374,13 @@ KEY FEATURES AVAILABLE IN YOUR VIEWER:
      "Pause Input" or "Stop & Close" (or close the browser window X) anytime, and sessions
      auto-expire after 4 hours.
 
-10. MANAGED NODES SEARCH & PAGINATION
+10. SEAT QUOTA BANNER, SEARCH & PAGINATION
+   - A live Seat Quota bar at the top of Managed Nodes shows your active seats vs plan limit.
+     If you install Host on extra machines above your seat limit, those machines stay safely
+     registered in holding and appear automatically as soon as your Super Admin increases
+     your seat limit (no reinstall needed).
    - Use the search box at the top of the Managed Nodes sidebar to filter machines by name,
-     ID, or OS version.
-   - Use the pagination bar at the bottom (10 / 25 / 50 / All per page, Prev / Next) to browse
-     large fleets smoothly.
+     ID, or OS version, and use the pagination bar (10 / 25 / 50 / All) for large fleets.
 
 RELIABILITY, PERSISTENCE & CLEAN FOOTPRINT:
 --------------------------------------------------------------------------------

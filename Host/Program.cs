@@ -7,26 +7,6 @@ using RemoteAdminTool.Host;
 // ---- No-op logger (file logging disabled so no logs/ folder is created on disk) ----
 Log.Logger = new LoggerConfiguration().CreateLogger();
 
-// ---- Handle internal Child Session worker flags FIRST (before auto-replace or single-instance mutex!) ----
-if (args.Length >= 4 && args[0] == "--launch-in-session")
-{
-    if (uint.TryParse(args[1], out uint targetSessionId) && int.TryParse(args[3], out int parentPid))
-    {
-        int code = RemoteAdminTool.Host.ChildDesktop.ChildSessionWorker.LaunchWorkerInSession(targetSessionId, args[2], parentPid);
-        Environment.ExitCode = code;
-    }
-    return;
-}
-
-if (args.Length >= 3 && args[0] == "--child-agent")
-{
-    if (int.TryParse(args[2], out int parentPid))
-    {
-        await RemoteAdminTool.Host.ChildDesktop.ChildSessionWorker.RunChildAgentAsync(args[1], parentPid);
-    }
-    return;
-}
-
 // ---- Handle permanent stop / uninstall command-line switch ----
 if (args.Contains("--stop") || args.Contains("--uninstall"))
 {
@@ -202,13 +182,6 @@ try
             agent.RevokeWebWorkspace("Stopped by local user on Host.");
         trayContext.ToggleWebWorkspaceInputRequested += (_, _) =>
             agent.ToggleWebWorkspaceInput();
-
-        agent.ChildDesktopStateChanged += (_, state) =>
-        {
-            trayContext.SetChildDesktopState(state.IsActive, state.ChildWindowsSessionId, state.InputEnabled);
-        };
-        trayContext.StopChildDesktopRequested += (_, _) =>
-            agent.RevokeChildDesktop("Stopped by local user on Host.");
 
         agent.ConnectionStateChanged += (_, status) =>
         {

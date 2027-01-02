@@ -47,8 +47,8 @@ Relay Server (ASP.NET Core 8 on Render - always on)
                  └── Host.exe (PC 1, PC 2, ...)
 ```
 
-- **`Viewer.exe`** - Universal WPF dashboard (~47-49 MB single-file EXE) shared by the Super Admin and all Sub-Admins (role & visibility determined by the login token).
-- **`Host.exe`** - 100% standalone single-file Windows agent (~39-40 MB, no `.NET` install required). Each Sub-Admin's build has their per-tenant `HostToken` and SHA-256 `LicenseKeyHash` compiled directly inside - **zero `.key`, `.token`, or `.json` sidecar files needed**.
+- **`Viewer.exe`** - Universal WPF dashboard (~44-45 MB single-file EXE) shared by the Super Admin and all Sub-Admins (role & visibility determined by the login token).
+- **`Host.exe` / Lightweight MSI Setup** - Ship either the 100% standalone single-file `Host.exe` (~36-37 MB, no `.NET` install required) **or** the WiX v5 Lightweight Web Setup `Install_Host_On_Client_PC.exe` (~2.7 MB, fetches official Microsoft `.NET 8 Desktop Runtime` only if missing) / raw `RemoteAdminHost.msi` (~1.0 MB for Intune/GPO). Each Sub-Admin's build has their per-tenant `HostToken` and SHA-256 `LicenseKeyHash` compiled directly inside - **zero `.key`, `.token`, or `.json` sidecar files needed**.
 - **`RelayServer`** - Central ASP.NET Core 8 WebSocket hub handling authentication, rate limiting, tenant isolation, PostgreSQL persistence, and silent auto-update manifests.
 
 ---
@@ -57,7 +57,8 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 
 | Category | Feature | Details |
 |----------|---------|---------|
-| **Deployment** | **100% Standalone Single-File Host** | Pre-compiled tenant credentials inside `Host.exe` (~39-40 MB, no `.NET` install, zero sidecar files) |
+| **Deployment** | **100% Standalone Single-File Host** | Pre-compiled tenant credentials inside `Host.exe` (~36-37 MB, no `.NET` install, zero sidecar files) |
+| | **Lightweight WiX v5 MSI & Web Setup (~2.7 MB)** | Optional tiny `Install_Host_On_Client_PC.exe` (~2.7 MB) + `IT_MSI_Only\RemoteAdminHost.msi` (~1.0 MB for Intune/GPO); downloads official Microsoft `.NET 8 Desktop Runtime` only if missing, seamlessly replaces any running `Host.exe` (zero "Files in Use" prompt), and registers cleanly in Windows Apps |
 | | **Program Files Auto-Install & Auto-Replace** | Running from `Downloads`/`Desktop` installs to `C:\Program Files\RemoteAdminHost\Host.exe`, unlocks the downloaded file immediately, and cleanly replaces any older running `Host.exe` (even renamed EXEs) without needing `KillHost.bat` first |
 | | **Watchdog & Reboot Auto-Start** | Hardened Task Scheduler 1.2 XML (user SID bound, battery-safe, 5s logon delay + CLI fallback) restarts `Host.exe` automatically on reboot or within ~5 seconds if closed (`--watchdog` checks never interrupt active sessions) |
 | | **Permanent Stop Commands** | `🛑 Stop Host` button in Viewer toolbar, `stop-host` in Terminal, or `Host.exe --stop` cleanly removes the watchdog and stops the agent |
@@ -65,7 +66,7 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 | | **Low-Memory VM Tuning** | .NET 8 DATAS GC, pre-allocated capture buffers, and `EmptyWorkingSet` trimming optimized for 2 GB cloud VMs |
 | **Remote Control** | **Live Desktop (`Screen` Tab)** | Real-time 15 FPS adaptive JPEG DXGI GPU capture (with GDI fallback) and multi-monitor selector |
 | | **Remote Desktop (`Remote Desktop` Tab)** | Explicit-consent dual-mode VNC (`VIEW_ONLY` vs `VIEW_AND_CONTROL`) with DXGI GPU dirty-region updates, Full Screen or **Single-Window Share** choice, escalation re-prompting, and a persistent top Host banner (`Switch to View Only` & `Stop Remote Desktop`) |
-| | **Consented TCP Tunnels (`Tunnels` Tab)** | Loopback-only (`127.0.0.1`) TCP port forwarding over the Relay with explicit local Host consent - browse Host LAN web apps/routers in your own browser (`Open Browser`) or launch **Multi-Session RDP / VM** (`Launch RDP`) without disturbing the Host user |
+| | **Consented TCP Tunnels (`Tunnels` Tab)** | Loopback-only (`127.0.0.1`) TCP port forwarding over the Relay with explicit local Host consent - browse Host LAN web apps/routers in your own browser (`Open Browser`) or launch **Windows Server Multi-Session / Hyper-V VM RDP** (`Launch RDP`) without disturbing the Host user *(note: RDP into a single-session Windows 10/11 Pro desktop locks the local user's screen)* |
 | | **Side-by-Side Web Workspace (`Web Workspace` Tab)** | Opens a visible, explicitly consented browser window (Edge/Chrome via loopback `127.0.0.1` CDP - 0 KB added to `Host.exe`) on the right half of the Host screen with **100% independent mouse, wheel, and keyboard input** (zero cursor/focus stealing), live Viewer visualizer with hover cursor dot, persistent isolated workspace profile (`WebWorkspaceProfile`), visible Host control bar (`Pause Input` & `Stop & Close`), 4-hour expiry, and download/popup/permission hardening |
 | | **Camera (`Camera` Tab)** | DirectShow live camera preview (with automatic `RGB24` fallback across Windows laptops/webcams) and instant `Save Snapshot` (`.jpg`); enforces explicit local Host approval, shows an active tray indicator, and cleanly re-asks permission after `Stop` |
 | | **Watch-Only & `Control Input`** | Opens in Watch-Only mode by default (no cursor hijacking); check `Control Input` to send mouse clicks, wheel, and keystrokes |
@@ -76,7 +77,8 @@ Relay Server (ASP.NET Core 8 on Render - always on)
 | **Viewer UX** | **Responsive Layout** | Adapts from tablet/iPad widths (`760px+` with collapsible `☰` sidebar & drag splitter) up to 27"/5K iMac displays |
 | | **Search & Pagination** | Search box, page-size selector (`10` / `25` / `50` / `All`), and `◀ / ▶` pagination on both **Nodes** (Super Admin & Sub-Admin) and **Tenants** (Super Admin) |
 | | **Instant Offline & Timeout** | Clean `<1s` offline notification on stop, 30s server heartbeat timeout, 12s connect timeout, and 1-click `Cancel` button |
-| **Multi-Tenant** | **3-Tier Isolation** | Super Admin → Sub-Admins → Endpoints; create, suspend/resume, adjust `MaxHosts` seat limits, and rotate `AdminToken` in 1 click |
+| **Multi-Tenant** | **3-Tier Isolation & Fair Seat Quotas** | Super Admin -> Sub-Admins -> Endpoints; create, suspend/resume, adjust `MaxHosts` seat limits, and rotate `AdminToken` in 1 click. Seat counts only include active nodes assigned to the Sub-Admin (nodes taken over/hidden by Super Admin immediately free a seat) |
+| | **Over-Limit Register-and-Hold & Live Quota Banner** | Installing on more PCs than a Sub-Admin's `MaxHosts` registers those PCs safely in holding (up to 25 waiting per tenant) instead of dropping them. Super Admin sees an **`Over Seat Limit`** badge/filter and **`(+N waiting)`** count; Sub-Admin sees a live Seat Quota banner in Viewer, and waiting PCs auto-promote FIFO the instant Super Admin increases `MaxHosts` or takes over an existing node |
 | | **Super Admin Node Takeover & Visibility** | Every node displays its owning Sub-Admin tenant (`Nodes` button on Tenants tab filters directly); Super Admin can **Take Over** (hide/reassign a node exclusively to Super Admin with zero Host rebuild), **Restore** back to the Sub-Admin, or locally **Hide/Unhide** nodes from sight |
 | | **Hardware Fingerprinting** | `MachineId` derived from CPU + motherboard + MAC so seat limits cannot be bypassed by copying files |
 | **Security & Ops** | **Release Obfuscation (`Obfuscar`)** | Release builds automatically hide strings and rename internal/private symbols in `Host.dll` & `Viewer.dll` |
@@ -93,11 +95,14 @@ RemoteAdminTool/
 ├── Viewer/                    WPF admin dashboard (Super Admin + Sub-Admin)
 ├── Host/                      WinForms tray agent installed on Windows endpoints
 ├── Shared/                    Wire framing & protocol DTOs shared across all projects
+├── installer/                 WiX v5 MSI (Host.wxs) & Web Bootstrapper (Bundle.wxs) definitions
 ├── docs/                      README media & dashboard preview assets
 ├── .env.sample                Template of all active environment variables
 ├── build.ps1                  Master build script (patches constants, obfuscates, publishes EXEs)
 ├── BuildHostForSubAdmin.bat   Generate a standalone Sub-Admin package (Host + Viewer + README)
+├── BuildMsiForSubAdmin.bat    Generate a lightweight (~2.7 MB) Sub-Admin MSI & Web Setup package
 ├── DevBuildHost.bat           Rebuild standalone local dev Host.exe
+├── DevBuildMsiHost.bat        Rebuild lightweight (~2.7 MB) local dev MSI & Web Setup package
 ├── DevBuildViewer.bat         Rebuild standalone Viewer.exe
 ├── KillHost.bat               Cleanly disconnect & stop local Host.exe + remove watchdog
 ├── DbBackup.ps1               Export PostgreSQL Tenants & RegisteredHosts to backups/
@@ -163,6 +168,10 @@ RemoteAdminTool/
 
 # Build a Sub-Admin package (Host.exe + Viewer.exe + README_FOR_SUBADMIN.txt)
 .\BuildHostForSubAdmin.bat
+
+# Build Lightweight (~2.7 MB) MSI & Web Setup (local dev or Sub-Admin)
+.\DevBuildMsiHost.bat
+.\BuildMsiForSubAdmin.bat
 
 # Backup / Restore PostgreSQL database (for Render DB rotation)
 .\DbBackup.ps1

@@ -19,7 +19,5 @@
     <!-- Preserve Windows Shell ITaskbarList COM interop vtable -->
     <SkipType name="RemoteAdminTool.Host.WebWorkspace.ITaskbarList" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
     <SkipType name="RemoteAdminTool.Host.WebWorkspace.TaskbarHelper" skipFields="true" skipMethods="true" skipProperties="true" skipEvents="true" />
-    <!-- Preserve Child Desktop COM/AxHost/PInvoke interop (IMsRdpExtendedSettings, MsRdpClientAxHost, WTS APIs) -->
-    <SkipNamespace name="RemoteAdminTool.Host.ChildDesktop" />
   </Module>
 </Obfuscator>
