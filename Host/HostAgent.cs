@@ -6,6 +6,8 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using RemoteAdminTool.Shared;
+using Host;
+using AuxWorkspace;
 
 namespace RemoteAdminTool.Host;
 
@@ -56,6 +58,9 @@ public sealed class HostAgent
     // Consented Side-by-Side Web Workspace (visible browser driven via loopback CDP - zero SendInput)
     private readonly RemoteAdminTool.Host.WebWorkspace.HostWebWorkspaceService _webWorkspace = new();
     private readonly SemaphoreSlim _webWorkspaceRequestGate = new(1, 1);
+
+    // AuxWorkspace plugin bridge (frame types 150-255). Lazy - created on first plugin frame.
+    private HostAuxWorkspaceService? _auxWs;
 
     private bool _silentMode; // runtime toggle - only effective when _allowRemoteSilentMode is true
     private volatile bool _inActiveSession;
@@ -352,6 +357,18 @@ public sealed class HostAgent
                 case MessageType.DisconnectFromHost:
                     Console.WriteLine("[HostAgent] Session disconnect signal received while in idle - Host remains permanently online");
                     break;
+
+                case >= (MessageType)150 and <= (MessageType)255:
+                    try
+                    {
+                        _auxWs ??= new HostAuxWorkspaceService(SendAuxFrame);
+                        _auxWs.HandleFromViewer((byte)type, payload);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[AuxWorkspace] HandleFromViewer({type}) error: {ex.Message}");
+                    }
+                    break;
             }
         }
     }
@@ -390,6 +407,8 @@ public sealed class HostAgent
         StopRemoteDesktopLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         StopAllTunnelsLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
         StopWebWorkspaceLocal("Remote session ended.", revokedByHost: false, notifyViewer: false);
+        try { _auxWs?.Dispose(); } catch { }
+        _auxWs = null;
         CleanupIncomingUploads();
 
         try { await Task.WhenAll(sendTask, receiveTask); }
@@ -1942,6 +1961,33 @@ public sealed class HostAgent
         {
             Console.WriteLine($"[WebWorkspace] Send {type} error: {ex.Message}");
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // AUX WORKSPACE PLUGIN BRIDGE (frame types 150-255)
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Send callback handed to <see cref="HostAuxWorkspaceService"/>. The service invokes
+    /// this synchronously from engine events on threadpool threads with (byte type, byte[] payload).
+    /// Fire-and-forget to the active stream; never blocks the engine.
+    /// </summary>
+    private void SendAuxFrame(byte type, byte[] payload)
+    {
+        var stream = _stream;
+        if (stream is null || !_inActiveSession) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await MessageFraming.WriteFrameAsync(
+                    stream, (MessageType)type, payload, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[AuxWorkspace] frame send {(MessageType)type} error: {ex.Message}");
+            }
+        });
     }
 
     // -------------------------------------------------------------------------

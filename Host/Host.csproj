@@ -99,5 +99,9 @@
     </ItemGroup>
   </Target>
 
+
+  <ItemGroup>
+ <ProjectReference Include="..\AuxWorkspacePlugin\AuxWorkspaceCore\AuxWorkspaceCore.csproj" />
+ </ItemGroup>
 </Project>
 
