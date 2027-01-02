@@ -184,6 +184,7 @@ internal sealed class ChildSessionForm : Form
 
     private void ConnectChildSession()
     {
+        string step = "Init";
         try
         {
             var ocx = _rdpHost.GetRdpOcx();
@@ -193,13 +194,8 @@ internal sealed class ChildSessionForm : Form
                 return;
             }
 
-            // CRITICAL: Server MUST be empty string ("") for local Child Sessions (NOT "localhost")
-            SetComProp(ocx, "Server", string.Empty);
-            SetComProp(ocx, "DesktopWidth", _targetWidth);
-            SetComProp(ocx, "DesktopHeight", _targetHeight);
-            SetComProp(ocx, "ColorDepth", 32);
-
-            // Enable Child Session mode via verified IMsRdpExtendedSettings COM interface
+            // 1. Enable Child Session mode FIRST via verified IMsRdpExtendedSettings COM interface
+            step = "SetConnectToChildSession";
             if (ocx is IMsRdpExtendedSettings extSettings)
             {
                 object enableChild = true;
@@ -211,11 +207,23 @@ internal sealed class ChildSessionForm : Form
                 return;
             }
 
-            // Disable CredSSP & set AuthenticationLevel=0 (mandatory for local Child Sessions)
-            var adv = GetComProp(ocx, "AdvancedSettings7") ?? GetComProp(ocx, "AdvancedSettings2");
+            // 2. Bind to local loopback (MsRdpClient10/11 rejects empty string "" with E_INVALIDARG)
+            step = "SetServer";
+            SetComProp(ocx, "Server", "localhost");
+
+            step = "SetDesktopSize";
+            TrySetComProp(ocx, "DesktopWidth", _targetWidth);
+            TrySetComProp(ocx, "DesktopHeight", _targetHeight);
+            TrySetComProp(ocx, "ColorDepth", 32);
+
+            // 3. Configure loopback Child Session advanced settings
+            step = "SetAdvancedSettings";
+            var adv = GetComProp(ocx, "AdvancedSettings9")
+                   ?? GetComProp(ocx, "AdvancedSettings7")
+                   ?? GetComProp(ocx, "AdvancedSettings2");
             if (adv is not null)
             {
-                TrySetComProp(adv, "EnableCredSspSupport", false);
+                TrySetComProp(adv, "EnableCredSspSupport", true);
                 TrySetComProp(adv, "AuthenticationLevel", 0);
                 TrySetComProp(adv, "SmartSizing", true);
                 TrySetComProp(adv, "RedirectClipboard", false);
@@ -225,12 +233,13 @@ internal sealed class ChildSessionForm : Form
                 TrySetComProp(adv, "DisplayConnectionBar", false);
             }
 
+            step = "Connect";
             InvokeComMethod(ocx, "Connect");
         }
         catch (Exception ex)
         {
             var msg = ex.InnerException?.Message ?? ex.Message;
-            ConnectionError?.Invoke(this, $"Child Session ActiveX connect failed: {msg}");
+            ConnectionError?.Invoke(this, $"Child Session ActiveX [{step}] failed: {msg}");
         }
     }
 
