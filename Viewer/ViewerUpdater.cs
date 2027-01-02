@@ -15,17 +15,21 @@ public static class ViewerUpdater
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
     /// <summary>
-    /// Call this once on application startup.
+    /// Call once after authenticated login, passing the user's AdminToken / SuperAdminToken.
+    /// Requires HTTPS download URL and a valid 64-hex SHA-256 hash before applying any update.
     /// Returns true if an update was applied - caller must shut down the WPF app immediately.
     /// </summary>
-    public static async Task<bool> CheckAndUpdateAsync(string relayHttpUrl, string currentVersion)
+    public static async Task<bool> CheckAndUpdateAsync(string relayHttpUrl, string currentVersion, string adminToken)
     {
+        if (string.IsNullOrWhiteSpace(adminToken) || string.IsNullOrWhiteSpace(relayHttpUrl))
+            return false;
+
         try
         {
             var versionUrl = $"{relayHttpUrl.TrimEnd('/')}/api/version";
 
             using var request = new HttpRequestMessage(HttpMethod.Get, versionUrl);
-            request.Headers.TryAddWithoutValidation("X-Host-Token", ViewerConstants.HostToken);
+            request.Headers.TryAddWithoutValidation("X-Host-Token", adminToken);
 
             using var response = await _http.SendAsync(request);
             if (!response.IsSuccessStatusCode) return false;
@@ -54,6 +58,15 @@ public static class ViewerUpdater
 
     private static async Task<bool> ApplyUpdateAsync(string downloadUrl, string expectedSha256)
     {
+        // Enforce HTTPS download URL + mandatory valid 64-hex SHA-256 integrity hash
+        if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var normalizedExpected = expectedSha256.Trim().ToLowerInvariant();
+        if (!IsValidSha256Hex(normalizedExpected))
+            return false;
+
         var exePath = Environment.ProcessPath
                       ?? Process.GetCurrentProcess().MainModule!.FileName!;
         var exeDir  = Path.GetDirectoryName(exePath)!;
@@ -68,13 +81,12 @@ public static class ViewerUpdater
             selfHash = Convert.ToHexString(await SHA256.HashDataAsync(selfStream)).ToLowerInvariant();
         }
 
-        if (!string.IsNullOrWhiteSpace(expectedSha256) &&
-            string.Equals(selfHash, expectedSha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+        if (string.Equals(selfHash, normalizedExpected, StringComparison.Ordinal))
         {
             return false; // Already running the exact target binary!
         }
 
-        var bytes = await _http.GetByteArrayAsync(downloadUrl);
+        var bytes = await _http.GetByteArrayAsync(uri);
         var actualHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
         // Never overwrite and restart if downloaded binary is identical to currently running EXE
@@ -83,16 +95,14 @@ public static class ViewerUpdater
             return false;
         }
 
-        // Verify SHA-256 before applying
-        if (!string.IsNullOrWhiteSpace(expectedSha256))
-        {
-            if (!string.Equals(actualHash, expectedSha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
-                return false; // Hash mismatch - silently abort
-        }
+        // Strict SHA-256 verification (mandatory - fails closed on mismatch)
+        if (!string.Equals(actualHash, normalizedExpected, StringComparison.Ordinal))
+            return false;
 
         await File.WriteAllBytesAsync(newPath, bytes);
 
-        var script = $"for ($i = 0; $i -lt 15; $i++) {{ Start-Sleep -Seconds 1; try {{ Move-Item -Force -LiteralPath '{newPath}' -Destination '{exePath}' -ErrorAction Stop; break }} catch {{ }} }}; Start-Process -FilePath '{exePath}'";
+        // Pass paths strictly via environment variables to avoid PowerShell quoting/injection issues
+        const string script = "for ($i = 0; $i -lt 15; $i++) { Start-Sleep -Seconds 1; try { Move-Item -Force -LiteralPath $env:RAT_UPD_SRC -Destination $env:RAT_UPD_DST -ErrorAction Stop; break } catch { } }; if (Test-Path -LiteralPath $env:RAT_UPD_DST) { Start-Process -FilePath $env:RAT_UPD_DST }";
         var psi = new ProcessStartInfo
         {
             FileName        = "powershell.exe",
@@ -101,7 +111,20 @@ public static class ViewerUpdater
             UseShellExecute = false,
             WindowStyle     = ProcessWindowStyle.Hidden
         };
+        psi.Environment["RAT_UPD_SRC"] = newPath;
+        psi.Environment["RAT_UPD_DST"] = exePath;
         Process.Start(psi);
+        return true;
+    }
+
+    private static bool IsValidSha256Hex(string s)
+    {
+        if (s.Length != 64) return false;
+        foreach (var c in s)
+        {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+        }
         return true;
     }
 

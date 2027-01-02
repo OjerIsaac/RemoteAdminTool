@@ -139,6 +139,24 @@ public sealed class TenantStore
                 """;
             await cmd.ExecuteNonQueryAsync();
 
+            // v7: create append-only AuditLogs table for security & admin event auditing
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS "AuditLogs" (
+                    "Id"           bigserial PRIMARY KEY,
+                    "TimestampUtc" timestamptz  NOT NULL DEFAULT now(),
+                    "EventType"    varchar(64)  NOT NULL DEFAULT '',
+                    "Actor"        varchar(128) NOT NULL DEFAULT '',
+                    "TenantId"     varchar(64)  NOT NULL DEFAULT '',
+                    "MachineId"    varchar(64)  NOT NULL DEFAULT '',
+                    "IpAddress"    varchar(64)  NOT NULL DEFAULT '',
+                    "Outcome"      varchar(32)  NOT NULL DEFAULT '',
+                    "Details"      varchar(512) NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS "IX_AuditLogs_TimestampUtc" ON "AuditLogs" ("TimestampUtc" DESC);
+                CREATE INDEX IF NOT EXISTS "IX_AuditLogs_TenantId" ON "AuditLogs" ("TenantId");
+                """;
+            await cmd.ExecuteNonQueryAsync();
+
             Console.WriteLine("[TenantStore] Schema migrations applied.");
         }
         finally

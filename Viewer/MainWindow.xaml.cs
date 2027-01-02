@@ -54,6 +54,8 @@ public partial class MainWindow : Window
         public override string ToString() => Label;
     }
 
+    private bool _viewerUpdateChecked;
+
     // Auto-reconnect
     private string? _savedRelayUrl;
     private string? _savedAdminToken;
@@ -238,6 +240,22 @@ public partial class MainWindow : Window
             {
                 TabTenantsButton.Visibility = Visibility.Collapsed;
                 SuperAdminNodeFilters.Visibility = Visibility.Collapsed;
+            }
+
+            // Authenticated Viewer auto-update check (uses the logged-in AdminToken; zero HostToken in Viewer.exe)
+            if (!_viewerUpdateChecked)
+            {
+                _viewerUpdateChecked = true;
+                var tokenForUpdate = adminToken;
+                _ = Task.Run(async () =>
+                {
+                    var updated = await ViewerUpdater.CheckAndUpdateAsync(
+                        ViewerConstants.RelayHttpUrl,
+                        ViewerConstants.AppVersion,
+                        tokenForUpdate);
+                    if (updated)
+                        Dispatcher.Invoke(() => Application.Current.Shutdown());
+                });
             }
         }
         catch (Exception ex)

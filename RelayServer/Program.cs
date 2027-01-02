@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using DotNetEnv;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
@@ -22,11 +23,19 @@ var config = builder.Configuration;
 var superAdminToken = config["Auth:SuperAdminToken"]
     ?? throw new InvalidOperationException("Auth__SuperAdminToken is not set. Add it to .env or Render env vars.");
 
-var hostToken = config["Auth:HostToken"]
-    ?? throw new InvalidOperationException("Auth__HostToken is not set. Add it to .env or Render env vars.");
+// Optional Cloudflare/reverse-proxy shared secret header (X-Edge-Secret).
+// When set, requests that bypass the edge proxy directly to *.onrender.com are rejected with 403.
+var edgeProxySecret = (config["EDGE_PROXY_SECRET"] ?? Environment.GetEnvironmentVariable("EDGE_PROXY_SECRET") ?? "").Trim();
 
-// Make host token available so ConnectionHub can read it
-Environment.SetEnvironmentVariable("Auth__HostToken", hostToken);
+static bool FixedMatch(string? a, string? b) =>
+    !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) &&
+    System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+        System.Text.Encoding.UTF8.GetBytes(a),
+        System.Text.Encoding.UTF8.GetBytes(b));
+
+bool IsEdgeAuthorized(HttpContext ctx) =>
+    string.IsNullOrEmpty(edgeProxySecret) ||
+    FixedMatch(ctx.Request.Headers["X-Edge-Secret"].FirstOrDefault()?.Trim(), edgeProxySecret);
 
 var listenPort = int.TryParse(
     config["RelayServer:Port"]
@@ -92,6 +101,8 @@ await tenantStore.InitializeAsync();
 var hub = new ConnectionHub(superAdminToken, tenantStore,
     app.Services.GetRequiredService<IDbContextFactory<RelayDbContext>>());
 var rateLimiter = app.Services.GetRequiredService<ConnectionRateLimiter>();
+// Cap simultaneous unauthenticated /relay handshakes to protect memory under DDoS floods
+var handshakeGate = new SemaphoreSlim(50, 50);
 
 app.UseWebSockets(new WebSocketOptions
 {
@@ -106,36 +117,33 @@ app.MapGet("/", () => Results.Ok(new
     timestamp = DateTime.UtcNow
 }));
 
-// Auto-update version manifest (rate-limited against token brute-force)
+// Auto-update version manifest (rate-limited, authenticated by SuperAdminToken, per-tenant HostToken, or AdminToken)
 app.MapGet("/api/version", async (HttpContext context) =>
 {
+    if (!IsEdgeAuthorized(context))
+        return Results.StatusCode(403);
+
     var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
     if (!rateLimiter.IsAllowed(ip))
         return Results.StatusCode(429);
 
     var providedToken = context.Request.Headers["X-Host-Token"].FirstOrDefault()?.Trim() ?? "";
-    var globalToken   = Environment.GetEnvironmentVariable("Auth__HostToken") ?? "";
 
     if (string.IsNullOrEmpty(providedToken))
     {
-        rateLimiter.RecordFailure(ip);
+        if (rateLimiter.RecordFailure(ip))
+            hub.RecordIpBanAudit(ip, "/api/version");
         return Results.Unauthorized();
     }
 
-    static bool FixedMatch(string a, string b) =>
-        !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) &&
-        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-            System.Text.Encoding.UTF8.GetBytes(a),
-            System.Text.Encoding.UTF8.GetBytes(b));
-
-    var isAuthorized = FixedMatch(providedToken, globalToken)
-        || FixedMatch(providedToken, superAdminToken)
+    var isAuthorized = FixedMatch(providedToken, superAdminToken)
         || (await tenantStore.GetByHostTokenAsync(providedToken)) is not null
         || (await tenantStore.GetByAdminTokenAsync(providedToken)) is not null;
 
     if (!isAuthorized)
     {
-        rateLimiter.RecordFailure(ip);
+        if (rateLimiter.RecordFailure(ip))
+            hub.RecordIpBanAudit(ip, "/api/version");
         return Results.Unauthorized();
     }
 
@@ -162,6 +170,12 @@ app.MapGet("/api/version", async (HttpContext context) =>
 // WebSocket endpoint - all hosts and admins connect here
 app.Map("/relay", async (HttpContext context) =>
 {
+    if (!IsEdgeAuthorized(context))
+    {
+        context.Response.StatusCode = 403;
+        return;
+    }
+
     if (!context.WebSockets.IsWebSocketRequest)
     {
         context.Response.StatusCode = 400;
@@ -177,12 +191,29 @@ app.Map("/relay", async (HttpContext context) =>
         return;
     }
 
-    var ws = await context.WebSockets.AcceptWebSocketAsync();
+    if (!handshakeGate.Wait(0))
+    {
+        context.Response.StatusCode = 503;
+        await context.Response.WriteAsync("Server busy. Try again shortly.");
+        return;
+    }
+
+    WebSocket ws;
+    try
+    {
+        ws = await context.WebSockets.AcceptWebSocketAsync();
+    }
+    catch
+    {
+        handshakeGate.Release();
+        throw;
+    }
+
     Console.WriteLine($"[Server] New WebSocket connection from {ip}");
 
     try
     {
-        await hub.HandleConnectionAsync(ws, ip, rateLimiter, context.RequestAborted);
+        await hub.HandleConnectionAsync(ws, ip, rateLimiter, handshakeGate, context.RequestAborted);
     }
     catch (Exception ex)
     {

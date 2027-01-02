@@ -157,7 +157,6 @@ $vk       = New-RandomKeyBytes
 $vkLit    = Format-ByteArray $vk
 $vUrlLit  = Encode-ObfuscatedString $relayUrl $vk
 $vHttpLit = Encode-ObfuscatedString $relayHttpUrl $vk
-$vTokLit  = Encode-ObfuscatedString $globalToken $vk
 $vVerLit  = Encode-ObfuscatedString $viewerVersion $vk
 
 Set-Content -Path $viewerConstantsFile -Encoding UTF8 -Value @"
@@ -172,12 +171,10 @@ internal static class ViewerConstants
     private static readonly byte[] _k    = [ $vkLit ];
     private static readonly byte[] _url  = [ $vUrlLit ];
     private static readonly byte[] _http = [ $vHttpLit ];
-    private static readonly byte[] _tok  = [ $vTokLit ];
     private static readonly byte[] _ver  = [ $vVerLit ];
 
     public static string RelayUrl     => Decode(_url);
     public static string RelayHttpUrl => Decode(_http);
-    public static string HostToken    => Decode(_tok);
     public static string AppVersion   => Decode(_ver);
 
     private static string Decode(byte[] data)

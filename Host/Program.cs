@@ -582,46 +582,75 @@ try {
     {
         private const string RegistrySubKey = @"Software\RemoteAdminTool\Host";
 
-        public static Task<(string LicenseKeyHash, string HostToken)> ResolveAsync()
+        public static async Task<(string LicenseKeyHash, string HostToken)> ResolveAsync()
         {
-            // 1. Check Registry if this EXE was just replaced by AutoUpdater (so it keeps its original Sub-Admin tenant)
-            var (regKey, regToken, preserveOnUpdate) = ReadFromRegistry();
-            if (preserveOnUpdate && !string.IsNullOrEmpty(regKey) && !string.IsNullOrEmpty(regToken))
+            var currentExeHash = await ComputeCurrentExeSha256Async();
+
+            // 1. Check Registry if this EXE is an AutoUpdater binary (matches UpdatedExeHash OR legacy PreserveOnUpdate flag).
+            //    This preserves the machine's original Sub-Admin tenant across ALL future reboots until a different
+            //    Sub-Admin Host.exe (with a different SHA-256) is manually installed.
+            var (regKey, regToken, preserveOnUpdate, updatedExeHash) = ReadFromRegistry();
+            bool matchesAutoUpdatedExe = !string.IsNullOrEmpty(updatedExeHash)
+                && !string.IsNullOrEmpty(currentExeHash)
+                && string.Equals(updatedExeHash, currentExeHash, StringComparison.OrdinalIgnoreCase);
+
+            if ((matchesAutoUpdatedExe || preserveOnUpdate) && !string.IsNullOrEmpty(regKey) && !string.IsNullOrEmpty(regToken))
             {
-                SaveToRegistry(regKey, regToken, preserveOnUpdate: false);
-                return Task.FromResult((regKey, regToken));
+                // Persist currentExeHash so every subsequent reboot continues preserving this tenant
+                SaveToRegistry(regKey, regToken, preserveOnUpdate: false, updatedExeHash: !string.IsNullOrEmpty(currentExeHash) ? currentExeHash : updatedExeHash);
+                return (regKey, regToken);
             }
 
             // 2. Compiled-in constants inside standalone Host.exe (built by BuildHostForSubAdmin.bat or DevBuildHost.bat)
             if (!string.IsNullOrEmpty(HostConstants.DefaultLicenseKeyHash) &&
                 !string.IsNullOrEmpty(HostConstants.DefaultHostToken))
             {
-                SaveToRegistry(HostConstants.DefaultLicenseKeyHash, HostConstants.DefaultHostToken);
-                return Task.FromResult((HostConstants.DefaultLicenseKeyHash, HostConstants.DefaultHostToken));
+                // Fresh manual install of a new Sub-Admin build clears any old UpdatedExeHash
+                SaveToRegistry(HostConstants.DefaultLicenseKeyHash, HostConstants.DefaultHostToken, preserveOnUpdate: false, updatedExeHash: "");
+                return (HostConstants.DefaultLicenseKeyHash, HostConstants.DefaultHostToken);
             }
 
             // 3. Fallback to Registry if running a generic build without baked-in constants
             if (!string.IsNullOrEmpty(regKey) && !string.IsNullOrEmpty(regToken))
             {
-                return Task.FromResult((regKey, regToken));
+                return (regKey, regToken);
             }
 
-            return Task.FromResult((string.Empty, string.Empty));
+            return (string.Empty, string.Empty);
         }
 
-        public static void MarkPreserveOnUpdate()
+        public static void MarkPreserveOnUpdate(string updatedExeSha256 = "")
         {
             try
             {
                 using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegistrySubKey, writable: true);
                 key?.SetValue("PreserveOnUpdate", "1", Microsoft.Win32.RegistryValueKind.String);
+                if (!string.IsNullOrWhiteSpace(updatedExeSha256))
+                    key?.SetValue("UpdatedExeHash", updatedExeSha256.Trim().ToLowerInvariant(), Microsoft.Win32.RegistryValueKind.String);
             }
             catch
             {
             }
         }
 
-        private static void SaveToRegistry(string licenseKeyHash, string hostToken, bool preserveOnUpdate = false)
+        private static async Task<string> ComputeCurrentExeSha256Async()
+        {
+            try
+            {
+                var exePath = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                    return string.Empty;
+                await using var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var hash = await System.Security.Cryptography.SHA256.HashDataAsync(fs);
+                return Convert.ToHexString(hash).ToLowerInvariant();
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static void SaveToRegistry(string licenseKeyHash, string hostToken, bool preserveOnUpdate = false, string updatedExeHash = "")
         {
             try
             {
@@ -630,26 +659,28 @@ try {
                 key.SetValue("LicenseKeyHash", licenseKeyHash, Microsoft.Win32.RegistryValueKind.String);
                 key.SetValue("HostToken", hostToken, Microsoft.Win32.RegistryValueKind.String);
                 key.SetValue("PreserveOnUpdate", preserveOnUpdate ? "1" : "0", Microsoft.Win32.RegistryValueKind.String);
+                key.SetValue("UpdatedExeHash", updatedExeHash, Microsoft.Win32.RegistryValueKind.String);
             }
             catch
             {
             }
         }
 
-        private static (string LicenseKeyHash, string HostToken, bool PreserveOnUpdate) ReadFromRegistry()
+        private static (string LicenseKeyHash, string HostToken, bool PreserveOnUpdate, string UpdatedExeHash) ReadFromRegistry()
         {
             try
             {
                 using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegistrySubKey, writable: false);
-                if (key is null) return (string.Empty, string.Empty, false);
+                if (key is null) return (string.Empty, string.Empty, false, string.Empty);
                 var lic      = (key.GetValue("LicenseKeyHash") as string)?.Trim() ?? string.Empty;
                 var tok      = (key.GetValue("HostToken") as string)?.Trim()      ?? string.Empty;
                 var preserve = (key.GetValue("PreserveOnUpdate") as string) == "1";
-                return (lic, tok, preserve);
+                var updHash  = (key.GetValue("UpdatedExeHash") as string)?.Trim().ToLowerInvariant() ?? string.Empty;
+                return (lic, tok, preserve, updHash);
             }
             catch
             {
-                return (string.Empty, string.Empty, false);
+                return (string.Empty, string.Empty, false, string.Empty);
             }
         }
     }

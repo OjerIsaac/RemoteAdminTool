@@ -34,6 +34,9 @@ public sealed class ConnectionHub
     // active sessions per tenant: tenantId -> SessionRelay
     private readonly ConcurrentDictionary<string, SessionRelay> _activeSessions = new();
 
+    // per-tenant registration lock so concurrent new-machine joins enforce MaxHosts atomically
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _tenantRegLocks = new();
+
     private readonly object _notifyLock = new();
 
     public ConnectionHub(string superAdminToken, TenantStore tenantStore,
@@ -45,28 +48,62 @@ public sealed class ConnectionHub
     }
 
     /// <summary>
-    /// Entry point for every new WebSocket connection. Reads the first frame to determine role.
+    /// Entry point for every new WebSocket connection. Reads the first frame (with a strict 10s deadline)
+    /// to determine role and always releases the pre-auth handshake gate as soon as auth completes.
     /// </summary>
-    public async Task HandleConnectionAsync(WebSocket ws, string ip, ConnectionRateLimiter rateLimiter, CancellationToken ct)
+    public async Task HandleConnectionAsync(WebSocket ws, string ip, ConnectionRateLimiter rateLimiter,
+        SemaphoreSlim handshakeGate, CancellationToken ct)
     {
-        using var stream = new WebSocketStreamAdapter(ws);
-
-        var (type, payload) = await MessageFraming.ReadFrameAsync(stream, ct);
-
-        switch (type)
+        bool gateReleased = false;
+        void ReleaseGate()
         {
-            case MessageType.HostRegister:
-                await HandleHostConnectionAsync(ws, stream, payload, ip, rateLimiter, ct);
-                break;
+            if (!gateReleased)
+            {
+                gateReleased = true;
+                handshakeGate.Release();
+            }
+        }
 
-            case MessageType.AdminAuth:
-                await HandleAdminConnectionAsync(ws, stream, payload, ip, rateLimiter, ct);
-                break;
+        using var stream = new WebSocketStreamAdapter(ws);
+        try
+        {
+            MessageType type;
+            byte[] payload;
+            using (var authTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                authTimeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+                try
+                {
+                    (type, payload) = await MessageFraming.ReadFrameAsync(stream, authTimeoutCts.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    CloseReplacedSocketBestEffort(ws, "Authentication timeout");
+                    return;
+                }
+            }
 
-            default:
-                await ws.CloseAsync(WebSocketCloseStatus.InvalidPayloadData,
-                    "Expected HostRegister or AdminAuth as first message", ct);
-                break;
+            switch (type)
+            {
+                case MessageType.HostRegister:
+                    await HandleHostConnectionAsync(ws, stream, payload, ip, rateLimiter, ReleaseGate, ct);
+                    break;
+
+                case MessageType.AdminAuth:
+                    await HandleAdminConnectionAsync(ws, stream, payload, ip, rateLimiter, ReleaseGate, ct);
+                    break;
+
+                default:
+                    if (rateLimiter.RecordFailure(ip))
+                        RecordIpBanAudit(ip, "/relay");
+                    await ws.CloseAsync(WebSocketCloseStatus.InvalidPayloadData,
+                        "Expected HostRegister or AdminAuth as first message", ct);
+                    break;
+            }
+        }
+        finally
+        {
+            ReleaseGate();
         }
     }
 
@@ -75,7 +112,7 @@ public sealed class ConnectionHub
     // -------------------------------------------------------------------------
 
     private async Task HandleHostConnectionAsync(WebSocket ws, WebSocketStreamAdapter stream,
-        byte[] payload, string ip, ConnectionRateLimiter rateLimiter, CancellationToken ct)
+        byte[] payload, string ip, ConnectionRateLimiter rateLimiter, Action releaseHandshakeGate, CancellationToken ct)
     {
         var register = JsonSerializer.Deserialize<HostRegisterMessage>(payload);
 
@@ -85,7 +122,9 @@ public sealed class ConnectionHub
         var tenant = await _tenantStore.GetByLicenseKeyAsync(register.LicenseKey);
         if (tenant is null)
         {
-            rateLimiter.RecordFailure(ip);
+            if (rateLimiter.RecordFailure(ip))
+                RecordIpBanAudit(ip, "/relay");
+            WriteAudit("HostRegister", "host", "", register.MachineId ?? "", ip, "Denied", "Unknown license key");
             var reject = new HostRegisterAckMessage(false, "Unknown license key");
             await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
                 JsonSerializer.SerializeToUtf8Bytes(reject), ct);
@@ -93,10 +132,13 @@ public sealed class ConnectionHub
             return;
         }
 
-        // 2. Validate host auth token (constant-time comparison against timing attacks)
-        if (!FixedEquals(register.AuthToken, GetHostTokenForTenant(tenant)))
+        // 2. Validate per-tenant host auth token (constant-time, fail-closed if empty)
+        var expectedHostToken = GetHostTokenForTenant(tenant);
+        if (string.IsNullOrEmpty(expectedHostToken) || !FixedEquals(register.AuthToken, expectedHostToken))
         {
-            rateLimiter.RecordFailure(ip);
+            if (rateLimiter.RecordFailure(ip))
+                RecordIpBanAudit(ip, "/relay");
+            WriteAudit("HostRegister", "host", tenant.TenantId, register.MachineId ?? "", ip, "Denied", "Invalid host auth token");
             var reject = new HostRegisterAckMessage(false, "Invalid host auth token");
             await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
                 JsonSerializer.SerializeToUtf8Bytes(reject), ct);
@@ -106,116 +148,130 @@ public sealed class ConnectionHub
 
         rateLimiter.RecordSuccess(ip);
 
-        // 3. Seat limit + MachineId tracking
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-
-        var knownHost = await db.RegisteredHosts
-            .FirstOrDefaultAsync(h => h.TenantId == tenant.TenantId
-                                   && h.MachineId == register.MachineId, ct);
-
+        // 3. Atomic per-tenant seat limit + MachineId tracking (eliminates concurrent TOCTOU race)
         bool hiddenFromSubAdmin = false;
         bool pendingSeatUpgrade = false;
         bool seatQuotaChanged = false;
         const int MaxPendingOverLimitPerTenant = 25;
 
-        if (knownHost is null)
+        var regLock = _tenantRegLocks.GetOrAdd(tenant.TenantId, _ => new SemaphoreSlim(1, 1));
+        await regLock.WaitAsync(ct);
+        try
         {
-            // New machine - count ONLY active seats currently under the Sub-Admin
-            // (nodes taken over by Super Admin do not consume Sub-Admin seats)
-            if (tenant.MaxHosts > 0)
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+
+            var knownHost = await db.RegisteredHosts
+                .FirstOrDefaultAsync(h => h.TenantId == tenant.TenantId
+                                       && h.MachineId == register.MachineId, ct);
+
+            if (knownHost is null)
             {
-                var currentActiveCount = await db.RegisteredHosts
-                    .CountAsync(h => h.TenantId == tenant.TenantId
-                                  && h.IsAllowed
-                                  && !h.HiddenFromSubAdmin
-                                  && !h.PendingSeatUpgrade, ct);
-
-                if (currentActiveCount >= tenant.MaxHosts)
-                {
-                    var pendingCount = await db.RegisteredHosts
-                        .CountAsync(h => h.TenantId == tenant.TenantId
-                                      && h.IsAllowed
-                                      && h.PendingSeatUpgrade, ct);
-
-                    if (pendingCount >= MaxPendingOverLimitPerTenant)
-                    {
-                        var reject = new HostRegisterAckMessage(false,
-                            $"Seat limit reached ({tenant.MaxHosts} hosts) and holding queue is full. Contact your admin to upgrade.");
-                        await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
-                            JsonSerializer.SerializeToUtf8Bytes(reject), ct);
-                        await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Seat limit reached", ct);
-                        return;
-                    }
-
-                    // Register-and-Hold: visible to Super Admin as Over Seat Limit, hidden from Sub-Admin until upgraded
-                    hiddenFromSubAdmin = true;
-                    pendingSeatUpgrade = true;
-                }
-            }
-
-            // Register new machine in DB
-            db.RegisteredHosts.Add(new RegisteredHost
-            {
-                TenantId           = tenant.TenantId,
-                MachineId          = register.MachineId,
-                MachineName        = register.MachineName,
-                OsVersion          = register.OsVersion,
-                FirstSeenAt        = DateTime.UtcNow,
-                LastSeenAt         = DateTime.UtcNow,
-                IsAllowed          = true,
-                HiddenFromSubAdmin = hiddenFromSubAdmin,
-                PendingSeatUpgrade = pendingSeatUpgrade
-            });
-            await db.SaveChangesAsync(ct);
-            seatQuotaChanged = true;
-            Console.WriteLine(pendingSeatUpgrade
-                ? $"[Hub] Over-limit host held (PendingSeatUpgrade): {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}"
-                : $"[Hub] New machine registered: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
-        }
-        else
-        {
-            // Known machine - check if it's been banned
-            if (!knownHost.IsAllowed)
-            {
-                var reject = new HostRegisterAckMessage(false, "This machine has been blocked by the admin.");
-                await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
-                    JsonSerializer.SerializeToUtf8Bytes(reject), ct);
-                await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Machine blocked", ct);
-                return;
-            }
-
-            // Self-healing promotion: if this machine was waiting over-limit and a seat is now open, promote it
-            if (knownHost.PendingSeatUpgrade)
-            {
-                bool canPromote = tenant.MaxHosts == 0;
-                if (!canPromote)
+                // New machine - count ONLY active seats currently under the Sub-Admin
+                // (nodes taken over by Super Admin do not consume Sub-Admin seats)
+                if (tenant.MaxHosts > 0)
                 {
                     var currentActiveCount = await db.RegisteredHosts
                         .CountAsync(h => h.TenantId == tenant.TenantId
                                       && h.IsAllowed
                                       && !h.HiddenFromSubAdmin
                                       && !h.PendingSeatUpgrade, ct);
-                    canPromote = currentActiveCount < tenant.MaxHosts;
+
+                    if (currentActiveCount >= tenant.MaxHosts)
+                    {
+                        var pendingCount = await db.RegisteredHosts
+                            .CountAsync(h => h.TenantId == tenant.TenantId
+                                          && h.IsAllowed
+                                          && h.PendingSeatUpgrade, ct);
+
+                        if (pendingCount >= MaxPendingOverLimitPerTenant)
+                        {
+                            WriteAudit("HostRegister", "host", tenant.TenantId, register.MachineId, ip, "Rejected", "Seat limit and holding queue full");
+                            var reject = new HostRegisterAckMessage(false,
+                                $"Seat limit reached ({tenant.MaxHosts} hosts) and holding queue is full. Contact your admin to upgrade.");
+                            await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
+                                JsonSerializer.SerializeToUtf8Bytes(reject), ct);
+                            await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Seat limit reached", ct);
+                            return;
+                        }
+
+                        // Register-and-Hold: visible to Super Admin as Over Seat Limit, hidden from Sub-Admin until upgraded
+                        hiddenFromSubAdmin = true;
+                        pendingSeatUpgrade = true;
+                    }
                 }
 
-                if (canPromote)
+                // Register new machine in DB
+                db.RegisteredHosts.Add(new RegisteredHost
                 {
-                    knownHost.PendingSeatUpgrade = false;
-                    knownHost.HiddenFromSubAdmin = false;
-                    seatQuotaChanged = true;
-                    Console.WriteLine($"[Hub] Auto-promoted waiting host on reconnect: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
-                }
+                    TenantId           = tenant.TenantId,
+                    MachineId          = register.MachineId,
+                    MachineName        = register.MachineName,
+                    OsVersion          = register.OsVersion,
+                    FirstSeenAt        = DateTime.UtcNow,
+                    LastSeenAt         = DateTime.UtcNow,
+                    IsAllowed          = true,
+                    HiddenFromSubAdmin = hiddenFromSubAdmin,
+                    PendingSeatUpgrade = pendingSeatUpgrade
+                });
+                await db.SaveChangesAsync(ct);
+                seatQuotaChanged = true;
+                WriteAudit("HostRegister", "host", tenant.TenantId, register.MachineId, ip,
+                    pendingSeatUpgrade ? "HeldOverLimit" : "Registered",
+                    $"Machine={register.MachineName}");
+                Console.WriteLine(pendingSeatUpgrade
+                    ? $"[Hub] Over-limit host held (PendingSeatUpgrade): {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}"
+                    : $"[Hub] New machine registered: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
             }
+            else
+            {
+                // Known machine - check if it's been banned
+                if (!knownHost.IsAllowed)
+                {
+                    WriteAudit("HostRegister", "host", tenant.TenantId, register.MachineId, ip, "Blocked", "Machine IsAllowed=false");
+                    var reject = new HostRegisterAckMessage(false, "This machine has been blocked by the admin.");
+                    await MessageFraming.WriteFrameAsync(stream, MessageType.HostRegisterAck,
+                        JsonSerializer.SerializeToUtf8Bytes(reject), ct);
+                    await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Machine blocked", ct);
+                    return;
+                }
 
-            hiddenFromSubAdmin = knownHost.HiddenFromSubAdmin;
-            pendingSeatUpgrade = knownHost.PendingSeatUpgrade;
+                // Self-healing promotion: if this machine was waiting over-limit and a seat is now open, promote it
+                if (knownHost.PendingSeatUpgrade)
+                {
+                    bool canPromote = tenant.MaxHosts == 0;
+                    if (!canPromote)
+                    {
+                        var currentActiveCount = await db.RegisteredHosts
+                            .CountAsync(h => h.TenantId == tenant.TenantId
+                                          && h.IsAllowed
+                                          && !h.HiddenFromSubAdmin
+                                          && !h.PendingSeatUpgrade, ct);
+                        canPromote = currentActiveCount < tenant.MaxHosts;
+                    }
 
-            // Update last seen & OS version
-            knownHost.LastSeenAt  = DateTime.UtcNow;
-            knownHost.MachineName = register.MachineName; // name may change if user renamed PC
-            if (!string.IsNullOrWhiteSpace(register.OsVersion))
-                knownHost.OsVersion = register.OsVersion;
-            await db.SaveChangesAsync(ct);
+                    if (canPromote)
+                    {
+                        knownHost.PendingSeatUpgrade = false;
+                        knownHost.HiddenFromSubAdmin = false;
+                        seatQuotaChanged = true;
+                        Console.WriteLine($"[Hub] Auto-promoted waiting host on reconnect: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
+                    }
+                }
+
+                hiddenFromSubAdmin = knownHost.HiddenFromSubAdmin;
+                pendingSeatUpgrade = knownHost.PendingSeatUpgrade;
+
+                // Update last seen & OS version
+                knownHost.LastSeenAt  = DateTime.UtcNow;
+                knownHost.MachineName = register.MachineName; // name may change if user renamed PC
+                if (!string.IsNullOrWhiteSpace(register.OsVersion))
+                    knownHost.OsVersion = register.OsVersion;
+                await db.SaveChangesAsync(ct);
+            }
+        }
+        finally
+        {
+            regLock.Release();
         }
 
         var host = new ConnectedHost
@@ -232,6 +288,10 @@ public sealed class ConnectionHub
         };
 
         var tenantHosts = _tenantHosts.GetOrAdd(tenant.TenantId, _ => new ConcurrentDictionary<string, ConnectedHost>());
+        if (tenantHosts.TryGetValue(register.MachineId, out var prevHost) && !ReferenceEquals(prevHost, host))
+        {
+            CloseReplacedSocketBestEffort(prevHost.WebSocket, "Replaced by newer Host connection");
+        }
         tenantHosts[register.MachineId] = host;
 
         Console.WriteLine($"[Hub] Host connected: {register.MachineName} ({register.MachineId}) | Tenant: {tenant.DisplayName}");
@@ -252,6 +312,9 @@ public sealed class ConnectionHub
             }
         }
 
+        // Auth & registration complete - release pre-auth handshake slot before entering long-lived read loop
+        releaseHandshakeGate();
+
         try
         {
             await HostReadLoopAsync(host, ct);
@@ -262,7 +325,8 @@ public sealed class ConnectionHub
         }
         finally
         {
-            tenantHosts.TryRemove(register.MachineId, out _);
+            // Remove ONLY if this connection instance still owns the dictionary slot
+            bool removedOwned = tenantHosts.TryRemove(KeyValuePair.Create(register.MachineId, host));
             Console.WriteLine($"[Hub] Host disconnected: {register.MachineName} ({register.MachineId})");
 
             // If an active session was attached to this host, stop it
@@ -273,24 +337,16 @@ public sealed class ConnectionHub
                 s.Stop();
             }
 
-            await NotifyAdminHostOfflineAsync(host, tenant, ct);
+            if (removedOwned)
+                await NotifyAdminHostOfflineAsync(host, tenant, ct);
         }
     }
 
     /// <summary>
-    /// Returns the auth token expected from Host.exe for this specific tenant.
-    /// After Fix #1: each tenant has their own HostToken stored in the DB.
-    /// Falls back to the global env var if tenant.HostToken is empty (pre-migration tenants).
+    /// Returns the per-tenant HostToken expected from Host.exe.
+    /// Fails closed (returns empty string) if a tenant has no HostToken - zero global token fallback.
     /// </summary>
-    private string GetHostTokenForTenant(Tenant tenant)
-    {
-        if (!string.IsNullOrEmpty(tenant.HostToken))
-            return tenant.HostToken;
-
-        // Fallback: pre-v3 tenants without a HostToken use the global token
-        return Environment.GetEnvironmentVariable("Auth__HostToken")
-            ?? throw new InvalidOperationException("Auth__HostToken not configured and tenant has no HostToken");
-    }
+    private static string GetHostTokenForTenant(Tenant tenant) => tenant.HostToken ?? "";
 
     private async Task HostReadLoopAsync(ConnectedHost host, CancellationToken ct)
     {
@@ -337,7 +393,7 @@ public sealed class ConnectionHub
     // -------------------------------------------------------------------------
 
     private async Task HandleAdminConnectionAsync(WebSocket ws, WebSocketStreamAdapter stream,
-        byte[] payload, string ip, ConnectionRateLimiter rateLimiter, CancellationToken ct)
+        byte[] payload, string ip, ConnectionRateLimiter rateLimiter, Action releaseHandshakeGate, CancellationToken ct)
     {
         var auth = JsonSerializer.Deserialize<AdminAuthMessage>(payload);
 
@@ -348,11 +404,19 @@ public sealed class ConnectionHub
         if (!isSuperAdmin)
         {
             tenant = await _tenantStore.GetByAdminTokenAsync(auth.AuthToken);
-            if (tenant is null || !tenant.IsActive)
+            bool licenseMismatch = tenant is not null
+                && !string.IsNullOrWhiteSpace(auth.LicenseKey)
+                && !FixedEquals(auth.LicenseKey.Trim(), tenant.LicenseKey);
+
+            if (tenant is null || !tenant.IsActive || licenseMismatch)
             {
-                rateLimiter.RecordFailure(ip);
-                var reject = new AdminAuthAckMessage(false,
-                    tenant is null ? "Invalid admin token" : "Tenant is suspended", false);
+                if (rateLimiter.RecordFailure(ip))
+                    RecordIpBanAudit(ip, "/relay");
+                var failReason = tenant is null
+                    ? "Invalid admin token"
+                    : (!tenant.IsActive ? "Tenant is suspended" : "License key does not match admin token");
+                WriteAudit("AdminAuth", "admin", tenant?.TenantId ?? "", "", ip, "Denied", failReason);
+                var reject = new AdminAuthAckMessage(false, failReason, false);
                 await MessageFraming.WriteFrameAsync(stream, MessageType.AdminAuthAck,
                     JsonSerializer.SerializeToUtf8Bytes(reject), ct);
                 await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Auth failed", ct);
@@ -371,11 +435,18 @@ public sealed class ConnectionHub
             TenantId = tenantKey,
             IsSuperAdmin = isSuperAdmin,
             OperatorId = isSuperAdmin ? "superadmin" : $"tenant:{tenant!.TenantId}",
-            OperatorDisplayName = isSuperAdmin ? "Super Admin" : tenant!.DisplayName
+            OperatorDisplayName = isSuperAdmin ? "Super Admin" : tenant!.DisplayName,
+            IpAddress = ip
         };
 
+        if (_admins.TryGetValue(tenantKey, out var prevAdmin) && !ReferenceEquals(prevAdmin, admin))
+        {
+            CloseReplacedSocketBestEffort(prevAdmin.WebSocket, "Signed in from another Viewer session");
+        }
         _admins[tenantKey] = admin;
 
+        WriteAudit("AdminAuth", admin.OperatorId, isSuperAdmin ? "*" : tenant!.TenantId, "", ip, "Allowed",
+            isSuperAdmin ? "Super Admin login" : $"Sub-Admin login ({tenant!.DisplayName})");
         Console.WriteLine($"[Hub] Admin connected: {(isSuperAdmin ? "SUPER ADMIN" : tenant!.DisplayName)}");
 
         // Ack
@@ -386,15 +457,19 @@ public sealed class ConnectionHub
         // Send initial host list (scoped)
         await SendHostListAsync(admin, ct);
 
+        // Auth complete - release pre-auth handshake slot before entering long-lived command loop
+        releaseHandshakeGate();
+
         try
         {
             await AdminCommandLoopAsync(admin, ct);
         }
         finally
         {
-            _admins.TryRemove(tenantKey, out _);
+            // Remove ONLY if this connection instance still owns the admin slot
+            bool removedOwned = _admins.TryRemove(KeyValuePair.Create(tenantKey, admin));
 
-            if (_activeSessions.TryRemove(tenantKey, out var session))
+            if (removedOwned && _activeSessions.TryRemove(tenantKey, out var session))
                 session.Stop();
 
             Console.WriteLine($"[Hub] Admin disconnected: {(isSuperAdmin ? "SUPER ADMIN" : tenant?.DisplayName)}");
@@ -405,7 +480,20 @@ public sealed class ConnectionHub
     {
         while (!ct.IsCancellationRequested && admin.WebSocket.State == WebSocketState.Open)
         {
-            var (type, payload) = await MessageFraming.ReadFrameAsync(admin.Stream, ct);
+            using var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readTimeoutCts.CancelAfter(TimeSpan.FromMinutes(5));
+
+            MessageType type;
+            byte[] payload;
+            try
+            {
+                (type, payload) = await MessageFraming.ReadFrameAsync(admin.Stream, readTimeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                Console.WriteLine($"[Hub] Admin heartbeat/idle timeout (5m): {admin.OperatorDisplayName}");
+                return;
+            }
 
             switch (type)
             {
@@ -447,6 +535,7 @@ public sealed class ConnectionHub
                     await _tenantStore.SetActiveAsync(suspend.TenantId, false);
                     await DisconnectTenantAdminAsync(suspend.TenantId, ct);
                     await SendTenantListAsync(admin, ct);
+                    WriteAudit("TenantSuspended", admin.OperatorId, suspend.TenantId, "", admin.IpAddress, "Success", "Suspended and disconnected");
                     Console.WriteLine($"[Hub] Tenant suspended and kicked: {suspend.TenantId}");
                     break;
 
@@ -454,6 +543,7 @@ public sealed class ConnectionHub
                     var resume = JsonSerializer.Deserialize<ResumeTenantMessage>(payload);
                     await _tenantStore.SetActiveAsync(resume.TenantId, true);
                     await SendTenantListAsync(admin, ct);
+                    WriteAudit("TenantResumed", admin.OperatorId, resume.TenantId, "", admin.IpAddress, "Success", "Resumed");
                     Console.WriteLine($"[Hub] Tenant resumed: {resume.TenantId}");
                     break;
 
@@ -462,6 +552,7 @@ public sealed class ConnectionHub
                     await _tenantStore.RotateAdminTokenAsync(rotate.TenantId);
                     await DisconnectTenantAdminAsync(rotate.TenantId, ct);
                     await SendTenantListAsync(admin, ct);
+                    WriteAudit("AdminTokenRotated", admin.OperatorId, rotate.TenantId, "", admin.IpAddress, "Success", "Token rotated and old session kicked");
                     break;
 
                 case MessageType.UpdateTenantMaxHosts when admin.IsSuperAdmin:
@@ -477,6 +568,7 @@ public sealed class ConnectionHub
                         try { await SendHostListAsync(upgradedSub, ct); }
                         catch { /* best effort */ }
                     }
+                    WriteAudit("MaxHostsUpdated", admin.OperatorId, updateLimit.TenantId, "", admin.IpAddress, "Success", $"MaxHosts={updateLimit.MaxHosts}, Promoted={promotedOnUpgrade}");
                     break;
 
                 case MessageType.SetHostVisibility when admin.IsSuperAdmin:
@@ -574,6 +666,7 @@ public sealed class ConnectionHub
         }
 
         Console.WriteLine($"[Hub] Starting session: Admin ({admin.TenantId}) <-> {host.MachineName}");
+        WriteAudit("SessionStarted", admin.OperatorId, host.TenantId, host.MachineId, admin.IpAddress, "Success", $"Host={host.MachineName}");
 
         var relay = new SessionRelay(admin, host);
         host.ActiveSession = relay;
@@ -796,6 +889,7 @@ public sealed class ConnectionHub
             await PromotePendingHostsAsync(req.TenantId, ct);
 
         Console.WriteLine($"[Hub] Super Admin set HiddenFromSubAdmin={req.HiddenFromSubAdmin} for host {req.MachineId} (Tenant: {req.TenantId})");
+        WriteAudit("HostVisibilityChanged", superAdmin.OperatorId, req.TenantId, req.MachineId, superAdmin.IpAddress, "Success", $"HiddenFromSubAdmin={req.HiddenFromSubAdmin}");
 
         // Push updated lists immediately to Super Admin and the affected Sub-Admin (if connected)
         await SendHostListAsync(superAdmin, ct);
@@ -852,6 +946,7 @@ public sealed class ConnectionHub
         try
         {
             var tenant = await _tenantStore.CreateTenantAsync(req.DisplayName, req.AdminEmail, req.MaxHosts);
+            WriteAudit("TenantCreated", admin.OperatorId, tenant.TenantId, "", admin.IpAddress, "Success", $"Name={tenant.DisplayName}, MaxHosts={tenant.MaxHosts}");
             var ack = new CreateTenantAckMessage(
                 true, null,
                 tenant.TenantId, tenant.LicenseKey, tenant.AdminToken, tenant.HostToken);
@@ -911,6 +1006,56 @@ public sealed class ConnectionHub
         }
     }
 
+    public void RecordIpBanAudit(string ip, string endpoint) =>
+        WriteAudit("IpBanned", "ratelimiter", "", "", ip, "Banned", $"Exceeded auth failure threshold on {endpoint}");
+
+    private void WriteAudit(string eventType, string actor, string tenantId, string machineId, string ip, string outcome, string details)
+    {
+        static string Trim(string s, int max) => s.Length <= max ? s : s[..max];
+
+        var entry = new AuditLogEntry
+        {
+            TimestampUtc = DateTime.UtcNow,
+            EventType    = Trim(eventType, 64),
+            Actor        = Trim(actor, 128),
+            TenantId     = Trim(tenantId, 64),
+            MachineId    = Trim(machineId, 64),
+            IpAddress    = Trim(ip, 64),
+            Outcome      = Trim(outcome, 32),
+            Details      = Trim(details, 512)
+        };
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync();
+                db.AuditLogs.Add(entry);
+                await db.SaveChangesAsync();
+            }
+            catch { /* audit logging must never disrupt active connections */ }
+        });
+    }
+
+    private static void CloseReplacedSocketBestEffort(WebSocket ws, string reason)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    using var cts = new CancellationTokenSource(1500);
+                    await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, reason, cts.Token);
+                }
+            }
+            catch
+            {
+                try { ws.Abort(); } catch { }
+            }
+        });
+    }
+
     private static bool FixedEquals(string? a, string? b)
     {
         if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
@@ -943,4 +1088,5 @@ public sealed class ConnectedAdmin
     public required bool IsSuperAdmin { get; init; }
     public string OperatorId { get; init; } = "unknown";
     public string OperatorDisplayName { get; init; } = "Authorized Admin";
+    public string IpAddress { get; init; } = "unknown";
 }

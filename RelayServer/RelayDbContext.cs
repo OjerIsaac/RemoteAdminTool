@@ -12,6 +12,7 @@ public sealed class RelayDbContext : DbContext
 
     public DbSet<Tenant> Tenants => Set<Tenant>();
     public DbSet<RegisteredHost> RegisteredHosts => Set<RegisteredHost>();
+    public DbSet<AuditLogEntry> AuditLogs => Set<AuditLogEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -30,6 +31,13 @@ public sealed class RelayDbContext : DbContext
                   .WithMany(t => t.KnownHosts)
                   .HasForeignKey(r => r.TenantId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AuditLogEntry>(entity =>
+        {
+            entity.HasKey(a => a.Id);
+            entity.HasIndex(a => a.TimestampUtc);
+            entity.HasIndex(a => a.TenantId);
         });
     }
 }

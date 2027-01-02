@@ -14,10 +14,12 @@ public sealed class ConnectionRateLimiter
     private const int MaxConnectionsPerMinute = 15;
     private const int MaxFailuresBeforeBan    = 5;
     private const int BanDurationMinutes      = 10;
+    private const int FailureWindowMinutes    = 15;
+    private const int MaxTrackedIps           = 10_000;
 
     private record ConnectionWindow(int Count, DateTime WindowStart);
     private record BanEntry(DateTime BannedUntil);
-    private record FailureEntry(int Count);
+    private record FailureEntry(int Count, DateTime LastFailureUtc);
 
     private readonly ConcurrentDictionary<string, ConnectionWindow> _windows  = new();
     private readonly ConcurrentDictionary<string, BanEntry>         _banned   = new();
@@ -37,12 +39,24 @@ public sealed class ConnectionRateLimiter
     /// </summary>
     public bool IsAllowed(string ip)
     {
+        var now = DateTime.UtcNow;
+
         // Check if IP is currently banned
-        if (_banned.TryGetValue(ip, out var ban) && DateTime.UtcNow < ban.BannedUntil)
-            return false;
+        if (_banned.TryGetValue(ip, out var ban))
+        {
+            if (now < ban.BannedUntil) return false;
+            _banned.TryRemove(ip, out _);
+        }
+
+        // Prevent unbounded memory growth under distributed IP floods
+        if (_windows.Count >= MaxTrackedIps && !_windows.ContainsKey(ip))
+        {
+            Cleanup();
+            if (_windows.Count >= MaxTrackedIps)
+                return false;
+        }
 
         // Check connection rate
-        var now = DateTime.UtcNow;
         var window = _windows.AddOrUpdate(ip,
             _ => new ConnectionWindow(1, now),
             (_, existing) =>
@@ -57,21 +71,34 @@ public sealed class ConnectionRateLimiter
 
     /// <summary>
     /// Record an authentication failure for this IP.
-    /// If threshold is reached, the IP is temporarily banned.
-    /// Call this after a rejected HostRegister or AdminAuth.
+    /// Returns true if this failure triggered a new temporary IP ban.
     /// </summary>
-    public void RecordFailure(string ip)
+    public bool RecordFailure(string ip)
     {
+        var now = DateTime.UtcNow;
+
+        if (_failures.Count >= MaxTrackedIps && !_failures.ContainsKey(ip))
+            Cleanup();
+
         var entry = _failures.AddOrUpdate(ip,
-            _ => new FailureEntry(1),
-            (_, existing) => existing with { Count = existing.Count + 1 });
+            _ => new FailureEntry(1, now),
+            (_, existing) =>
+            {
+                if ((now - existing.LastFailureUtc).TotalMinutes >= FailureWindowMinutes)
+                    return new FailureEntry(1, now);
+                return new FailureEntry(existing.Count + 1, now);
+            });
 
         if (entry.Count >= MaxFailuresBeforeBan)
         {
-            _banned[ip] = new BanEntry(DateTime.UtcNow.AddMinutes(BanDurationMinutes));
+            if (_banned.Count >= MaxTrackedIps) Cleanup();
+            _banned[ip] = new BanEntry(now.AddMinutes(BanDurationMinutes));
             _failures.TryRemove(ip, out _);
             Console.WriteLine($"[RateLimit] IP {ip} banned for {BanDurationMinutes} min after {MaxFailuresBeforeBan} auth failures.");
+            return true;
         }
+
+        return false;
     }
 
     /// <summary>
@@ -91,5 +118,8 @@ public sealed class ConnectionRateLimiter
 
         foreach (var (ip, win) in _windows)
             if ((now - win.WindowStart).TotalMinutes >= 2) _windows.TryRemove(ip, out _);
+
+        foreach (var (ip, fail) in _failures)
+            if ((now - fail.LastFailureUtc).TotalMinutes >= FailureWindowMinutes) _failures.TryRemove(ip, out _);
     }
 }

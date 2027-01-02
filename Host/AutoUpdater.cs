@@ -76,6 +76,21 @@ public static class AutoUpdater
 
     private static async Task<bool> ApplyUpdateAsync(string downloadUrl, string expectedSha256)
     {
+        // Enforce HTTPS download URL + mandatory valid 64-hex SHA-256 integrity hash
+        if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Warning("[Updater] Refusing non-HTTPS update URL.");
+            return false;
+        }
+
+        var normalizedExpected = expectedSha256.Trim().ToLowerInvariant();
+        if (!IsValidSha256Hex(normalizedExpected))
+        {
+            Log.Warning("[Updater] Refusing update because HOST_EXE_SHA256 is missing or malformed.");
+            return false;
+        }
+
         var exePath = Environment.ProcessPath
                       ?? System.Diagnostics.Process.GetCurrentProcess().MainModule!.FileName!;
         var exeDir  = Path.GetDirectoryName(exePath)!;
@@ -90,13 +105,12 @@ public static class AutoUpdater
             selfHash = Convert.ToHexString(await SHA256.HashDataAsync(selfStream)).ToLowerInvariant();
         }
 
-        if (!string.IsNullOrWhiteSpace(expectedSha256) &&
-            string.Equals(selfHash, expectedSha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+        if (string.Equals(selfHash, normalizedExpected, StringComparison.Ordinal))
         {
             return false; // Already running the exact target binary!
         }
 
-        var bytes = await _http.GetByteArrayAsync(downloadUrl);
+        var bytes = await _http.GetByteArrayAsync(uri);
         Log.Information("[Updater] Downloaded {SizeKb:N0} KB.", bytes.Length / 1024);
 
         var actualHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -107,25 +121,22 @@ public static class AutoUpdater
             return false;
         }
 
-        // Verify SHA-256 hash before applying (prevents MITM injection)
-        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        // Strict SHA-256 verification (mandatory - fails closed on mismatch)
+        if (!string.Equals(actualHash, normalizedExpected, StringComparison.Ordinal))
         {
-            if (!string.Equals(actualHash, expectedSha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
-            {
-                Log.Warning("[Updater] Hash mismatch! Expected {Expected}, got {Actual}. Aborting update.", expectedSha256, actualHash);
-                return false;
-            }
-            Log.Information("[Updater] Hash verified OK.");
+            Log.Warning("[Updater] Hash mismatch! Expected {Expected}, got {Actual}. Aborting update.", normalizedExpected, actualHash);
+            return false;
         }
+        Log.Information("[Updater] Hash verified OK.");
 
         await File.WriteAllBytesAsync(newPath, bytes);
 
-        // Mark in Registry that this machine is auto-updating so the newly downloaded Host.exe
-        // preserves this machine's existing Sub-Admin LicenseKeyHash & HostToken.
-        HostCredentials.MarkPreserveOnUpdate();
+        // Persist the updated EXE's SHA-256 in Registry so this machine keeps its original Sub-Admin
+        // LicenseKeyHash & HostToken across ALL future reboots (until a different Sub-Admin EXE is manually installed).
+        HostCredentials.MarkPreserveOnUpdate(actualHash);
 
-        // Hidden PowerShell process retries replacing the EXE until file lock is released, then relaunches
-        var script = $"for ($i = 0; $i -lt 15; $i++) {{ Start-Sleep -Seconds 1; try {{ Move-Item -Force -LiteralPath '{newPath}' -Destination '{exePath}' -ErrorAction Stop; break }} catch {{ }} }}; try {{ Start-Process -FilePath '{exePath}' -ErrorAction Stop }} catch {{ Start-Process -FilePath '{exePath}' -Verb RunAs }}";
+        // Pass paths strictly via environment variables to avoid PowerShell quoting/injection issues
+        const string script = "for ($i = 0; $i -lt 15; $i++) { Start-Sleep -Seconds 1; try { Move-Item -Force -LiteralPath $env:RAT_UPD_SRC -Destination $env:RAT_UPD_DST -ErrorAction Stop; break } catch { } }; if (Test-Path -LiteralPath $env:RAT_UPD_DST) { try { Start-Process -FilePath $env:RAT_UPD_DST -ErrorAction Stop } catch { Start-Process -FilePath $env:RAT_UPD_DST -Verb RunAs } }";
         var psi = new ProcessStartInfo
         {
             FileName        = "powershell.exe",
@@ -134,8 +145,21 @@ public static class AutoUpdater
             UseShellExecute = false,
             WindowStyle     = ProcessWindowStyle.Hidden
         };
+        psi.Environment["RAT_UPD_SRC"] = newPath;
+        psi.Environment["RAT_UPD_DST"] = exePath;
         Process.Start(psi);
         Log.Information("[Updater] Update applied - relaunching...");
+        return true;
+    }
+
+    private static bool IsValidSha256Hex(string s)
+    {
+        if (s.Length != 64) return false;
+        foreach (var c in s)
+        {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+        }
         return true;
     }
 

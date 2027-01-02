@@ -100,9 +100,25 @@ public sealed class ViewerClient : IAsyncDisposable
             IsSuperAdmin = ack.IsSuperAdmin;
             _cts = new CancellationTokenSource();
             _ = ReceiveLoopAsync(_cts.Token);
+            _ = HeartbeatLoopAsync(_cts.Token);
         }
 
         return (ack.Accepted, ack.RejectReason, ack.IsSuperAdmin);
+    }
+
+    private async Task HeartbeatLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && _ws?.State == WebSocketState.Open)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(25), ct);
+                if (_ws?.State == WebSocketState.Open)
+                    await SendAsync(MessageType.Heartbeat, Array.Empty<byte>());
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
     }
 
     /// <summary>Request the relay to start a session with a specific host.</summary>

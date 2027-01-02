@@ -120,6 +120,8 @@ $RECYCLE.BIN/
 
 ## Local env / secrets
 *.env
+.env.*
+!.env.sample
 appsettings.Development.json
 appsettings.Local.json
 Host/appsettings.json

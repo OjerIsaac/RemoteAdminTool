@@ -100,7 +100,7 @@ This produces `dist\<today-date>\viewer\Viewer.exe`. This is the app you will us
 
 Your relay lives on Render and is always on. Check it is live by visiting:
 ```
-https://remoteadmintool.onrender.com
+https://your-relay-app.onrender.com
 ```
 You should see a response (even just `RemoteAdminTool relay running`). If Render shows the service as "Suspended", resume it from the Render dashboard.
 
@@ -662,7 +662,7 @@ This is every variable the relay reads. Keep this as your master checklist.
 | `Auth__SuperAdminToken` | `f7941a09575e...` | Your super admin login token - keep secret |
 | `Auth__HostToken` | `d6a6ac2563a8...` | Global host auth token - also compiled into Viewer |
 | `DATABASE_URL` | `postgresql://...` | Auto-set by Render when you link a Postgres DB |
-| `RELAY_URL` | `wss://remoteadmintool.onrender.com/relay` | Used by build.ps1 to patch into client EXEs |
+| `RELAY_URL` | `wss://your-relay-app.onrender.com/relay` | Used by build.ps1 to patch into client EXEs |
 
 ### Auto-update (update every time you publish a new EXE)
 
